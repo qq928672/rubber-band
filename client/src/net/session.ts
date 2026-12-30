@@ -165,13 +165,15 @@ export interface NetLink { sendInput(b: ArrayBuffer): void }
 
 /** 連線模式:本機預測 + 伺服器校正 + 遠端插值。me = -1 時為純觀戰。 */
 export class NetSession implements Session {
+  /** 操作序號跨局連續遞增、永不歸零:上一局還在路上的封包晚到新局時,才不會讓新操作被伺服器當成過期而整局不能動 */
+  private static last = 0;
   readonly mode: Mode; readonly arena: Arena; readonly names: string[]; readonly bots: boolean[]; readonly me: number;
   readonly bands: BandTracker; frame: Frame; readonly rules: Rules;
   readonly self = newSelf();
   readonly clock = new Clock(); readonly buf = new SnapBuffer();
   private link: NetLink | null;
   private body: Body = newBody(); private prevX = 0; private prevY = 0; private prevZ = 0; private hasBody = false;
-  private pending: Cmd[] = []; private out: Cmd[] = []; private seq = 0; private acc = 0;
+  private pending: Cmd[] = []; private out: Cmd[] = []; private acc = 0;
   private ex = 0; private ey = 0; private ez = 0;
   private wait: { k: number; e: GameEvent }[] = []; private urgent: GameEvent[] = [];
   private last: Snapshot | null = null; private extraDelay: number;
@@ -186,8 +188,8 @@ export class NetSession implements Session {
     if (me >= 0) Object.assign(this.body, { x: this.arena.spawns[me].x, z: this.arena.spawns[me].z, yaw: this.arena.spawns[me].yaw });
   }
 
-  /** 重新連線後序號重新起算 */
-  resume(): void { this.seq = 0; this.pending.length = 0; this.out.length = 0; this.hasBody = false; }
+  /** 重新連線:丟掉未確認的操作,等伺服器狀態 */
+  resume(): void { this.pending.length = 0; this.out.length = 0; this.hasBody = false; }
 
   onSnapshot(s: Snapshot, now: number): void {
     this.clock.onTick(s.tick, now); this.buf.push(s); this.last = s; this.stats.snaps++;
@@ -229,7 +231,7 @@ export class NetSession implements Session {
       const frozen = s.phase === 'countdown' || s.phase === 'over';
       while (this.acc >= DT) {
         this.acc -= DT;
-        const c: Cmd = { seq: ++this.seq, mx: qAxis(look.mx), mz: qAxis(look.mz), yaw: qYaw(look.yaw), pitch: qPitch(look.pitch), btn: look.btn };
+        const c: Cmd = { seq: ++NetSession.last, mx: qAxis(look.mx), mz: qAxis(look.mz), yaw: qYaw(look.yaw), pitch: qPitch(look.pitch), btn: look.btn };
         this.prevX = this.body.x; this.prevY = this.body.y; this.prevZ = this.body.z;
         const o = stepBody(this.body, c, this.arena, s.phase === 'bell' && this.rules === 'timed', frozen);
         if (o.fired >= 0) {

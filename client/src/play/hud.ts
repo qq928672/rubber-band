@@ -8,7 +8,7 @@ const LOOP = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 13c-3 6 1 
 const DASH = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 14h12M4 21h10M9 28h9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="m22 10 11 10-11 10" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 export class Hud {
-  readonly root: HTMLElement; readonly base: HTMLElement; readonly knob: HTMLElement; readonly fire: HTMLElement; readonly fire2: HTMLElement; readonly dodge: HTMLElement; readonly menu: HTMLElement;
+  readonly root: HTMLElement; readonly corner: HTMLElement; readonly base: HTMLElement; readonly knob: HTMLElement; readonly fire: HTMLElement; readonly fire2: HTMLElement; readonly dodge: HTMLElement; readonly menu: HTMLElement;
   private time = h('div', { className: 'time' }); private rank = h('div', { className: 'rank' }); private feed = h('div', { className: 'feed' }); private hpN = h('b'); private hpF = h('i'); private ping = h('span', { className: 'ping' }); private ring: SVGCircleElement; private cross: HTMLElement; private mark = h('div', { className: 'mark' }); private hurt = h('div', { className: 'hurt' }); private dirs = h('div', { className: 'dirs' }); private big = h('div', { className: 'big' }); private down = h('div', { className: 'down' }); private hpWrap: HTMLElement; private net = h('div', { className: 'net' });
   private rows: { e: HTMLElement; s: HTMLElement; n: HTMLElement }[] = []; private key = ''; private lastT = ''; private lastHp = -1; private lastFull = false; private killer = -1; private bigT = 0; private foe = h('div', { className: 'foe' }, h('i')); private surv = true;
   /** 出局後的操作(單人模式可直接重來) */
@@ -23,7 +23,8 @@ export class Hud {
     this.ring = this.cross.querySelector('.ring')!; this.knob = h('i'); this.base = h('div', { className: 'stick' }, this.knob);
     this.fire = h('div', { className: 'btn fire', html: `<u></u>${LOOP}` }); this.fire2 = h('div', { className: 'btn fire2', html: `<u></u>${LOOP}` }); this.dodge = h('div', { className: 'btn dodge', html: `<u></u>${DASH}` }); this.menu = h('button', { className: 'pause', ariaLabel: '暫停選單', html: '<i></i><i></i>' });
     this.hpWrap = h('div', { className: 'hp' }, this.hpN, h('div', null, this.hpF));
-    this.root = h('div', { className: 'hud', hidden: true }, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, h('div', { className: 'tr' }, this.ping, this.menu));
+    this.corner = h('div', { className: 'tr' }, this.ping, this.menu);
+    this.root = h('div', { className: 'hud', hidden: true }, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, this.corner);
   }
   get killerId(): number { return this.killer; }
   get touch(): HTMLElement { return this.root.querySelector('.touch')!; }

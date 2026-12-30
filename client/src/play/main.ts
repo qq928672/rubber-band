@@ -21,7 +21,13 @@ const ui = document.getElementById('ui')!, canvas = document.getElementById('vie
 const stage = new Stage(canvas, pickQuality()); stage.sfx = sfx;
 const hud = new Hud(), screen = h('div', { className: 'screen' });
 const input = new Input(hud.touch, hud.base, hud.knob, hud.fire, hud.dodge, hud.fire2);
-ui.append(hud.root, screen, turnHint());
+ui.append(hud.root, screen, fsButton('全螢幕'), turnHint()); hud.corner.prepend(fsButton());
+
+/** 全螢幕按鈕:只在支援的觸控裝置顯示,已全螢幕時由 CSS 隱藏 */
+function fsButton(label = ''): HTMLElement {
+  const b = h('button', { className: label ? 'fs lab' : 'fs', ariaLabel: '全螢幕', hidden: !isTouch || !document.documentElement.requestFullscreen, onclick: () => goFull(true), html: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' });
+  if (label) b.append(h('span', null, label)); return b;
+}
 
 /** 固定橫向遊玩:手機直拿時全程蓋住畫面,並說明轉不動時怎麼辦(CSS 控制顯示) */
 function turnHint(): HTMLElement {
@@ -216,10 +222,10 @@ function loop(now: number): void {
 }
 
 /** 進入全螢幕並鎖定橫向;iPhone Safari 不支援,改由「加入主畫面」取得全螢幕。 */
-function goFull(): void {
+function goFull(tell = false): void {
   if (!isTouch) return; const d = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
   const lock = () => (screen_ as { lock?: (o: string) => Promise<void> }).lock?.('landscape').catch(() => undefined);
-  if (document.fullscreenElement) void lock(); else if (d.requestFullscreen) void d.requestFullscreen({ navigationUI: 'hide' }).then(lock).catch(() => undefined); else d.webkitRequestFullscreen?.();
+  if (document.fullscreenElement) void lock(); else if (d.requestFullscreen) void d.requestFullscreen({ navigationUI: 'hide' }).then(lock, () => { if (tell) toast('這裡不能全螢幕,請改用 Chrome 開啟'); }); else d.webkitRequestFullscreen?.();
 }
 const screen_ = window.screen.orientation ?? {};
 addEventListener('resize', () => stage.resize()); matchMedia('(orientation:portrait)').addEventListener('change', (e) => { input.reset(); if (e.matches && isTouch && playing && !room && !paused) pauseMenu(); }); addEventListener('orientationchange', () => setTimeout(() => stage.resize(), 200));

@@ -53,6 +53,11 @@ input[type=range]{width:130px;accent-color:var(--sun)}input[type=checkbox]{width
 @media (orientation:portrait){.screen{background:linear-gradient(0deg,rgba(34,19,8,.93) 45%,rgba(34,19,8,.35));}.home{grid-template-columns:1fr;gap:26px;margin:auto 0 5vh}.logo b{font-size:15vw}.logo i{font-size:5.4vw}.row.main{font-size:26px}.help,.opts,.lob{grid-template-columns:1fr}.table li{grid-template-columns:26px 1fr repeat(4,48px)}}
 @media (orientation:portrait) and (pointer:coarse){.rotate{display:grid}}
 
+/* 全螢幕按鈕:選單中在右上角,對戰中在暫停鍵左邊 */
+.fs{pointer-events:auto;min-width:44px;height:44px;display:flex;align-items:center;justify-content:center;gap:7px;font-size:15px;font-weight:700;color:var(--paper);filter:drop-shadow(0 1px 3px rgba(20,8,0,.6))}.fs svg{width:21px;display:block}
+.fs.lab{display:none;position:absolute;top:calc(8px + var(--sat));right:calc(12px + var(--sar));padding:0 12px;border-radius:22px;background:rgba(30,18,8,.5);filter:none}.screen:not([hidden])~.fs.lab{display:flex}body:has(.screen:not([hidden])) .tr{visibility:hidden}
+:fullscreen .fs,:fullscreen .screen:not([hidden])~.fs.lab{display:none}@media (display-mode:fullscreen){.fs,.screen:not([hidden])~.fs.lab{display:none}}
+
 /* 戰鬥 HUD:中央留白,資訊貼邊 */
 .hud{position:absolute;inset:0;font-family:var(--num);text-shadow:0 1px 5px rgba(20,8,0,.6)}
 .touch{position:absolute;inset:0;pointer-events:auto;touch-action:none}

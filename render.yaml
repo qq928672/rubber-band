@@ -1,0 +1,13 @@
+# Render Blueprint:一個網頁服務同時提供遊戲頁面、API 與 WebSocket
+services:
+  - type: web
+    name: rubber-fight
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npm run build:node
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 26.13.1

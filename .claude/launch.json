@@ -1,0 +1,1 @@
+{ "version": "0.0.1", "configurations": [{ "name": "rubber-fight", "runtimeExecutable": "node", "runtimeArgs": ["scripts/lan.mjs"], "port": 8787 }] }

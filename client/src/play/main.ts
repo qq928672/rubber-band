@@ -1,0 +1,232 @@
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-800-italic.css';
+import '../style.css';
+import * as THREE from 'three';
+import { BAL, MODE_INFO, NAME_MAX, cleanName, type Mode } from '../../../shared/config';
+import type { RoomState } from '../../../shared/protocol';
+import type { GameEvent, ResultRow } from '../../../shared/sim';
+import { sweepWorld } from '../../../shared/physics';
+import { Director } from '../spectate/director';
+import { LocalSession, NetSession, living, type Frame, type PV, type Session } from '../net/session';
+import { RoomClient, createRoom, shareOrigin } from '../net/room';
+import { LOGO, h, qrSvg } from '../ui';
+import { sfx } from '../view/audio';
+import { TEAM_CSS } from '../view/palette';
+import { Stage } from '../view/stage';
+import { Hud } from './hud';
+import { Input } from './input';
+import { isTouch, pickQuality, save, settings } from './settings';
+
+const ui = document.getElementById('ui')!, canvas = document.getElementById('view') as HTMLCanvasElement;
+const stage = new Stage(canvas, pickQuality()); stage.sfx = sfx;
+const hud = new Hud(), screen = h('div', { className: 'screen' });
+const input = new Input(hud.touch, hud.base, hud.knob, hud.fire, hud.dodge, hud.fire2);
+ui.append(hud.root, screen, h('div', { className: 'rotate' }, h('i'), h('p', null, '把手機橫過來')));
+
+let session: Session | null = null, demo: LocalSession | null = null, room: RoomClient | null = null, state: RoomState | null = null, you = -1;
+let playing = false, paused = false, ended = false, soloResult = false;
+const cam = { shake: 0, kick: 0, roll: 0, dead: 0, dodge: 9, dodgeSide: 0, dx: 0, dz: 0, y: 0, gone: 0 }; let spec: Director | null = null, watching = -1;
+
+// ---------- 畫面切換 ----------
+function show(...k: (Node | string)[]): void { screen.textContent = ''; screen.append(...k); screen.hidden = false; screen.scrollTop = 0; }
+const click = (f: () => void) => () => { sfx.unlock(); sfx.play('ui'); f(); };
+const row = (label: string, f: () => void, cls = '') => h('button', { className: `row ${cls}`, onclick: click(f) }, label);
+const back = (f: () => void) => h('button', { className: 'back', ariaLabel: '返回', onclick: click(f), html: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>' });
+const page = (title: string, f: () => void, ...k: (Node | string)[]) => h('section', { className: 'page' }, h('header', null, back(f), h('h2', null, title)), ...k);
+function toast(t: string): void { const e = h('div', { className: 'toast', role: 'status' }, t); ui.append(e); setTimeout(() => e.remove(), 2800); }
+
+function nameField(): HTMLElement {
+  const i = h('input', { value: settings.name, placeholder: '輸入暱稱', maxLength: NAME_MAX, autocomplete: 'off', ariaLabel: '暱稱', onchange: () => { settings.name = cleanName(i.value, ''); i.value = settings.name; save(); } }) as HTMLInputElement;
+  return h('label', { className: 'name' }, h('span', null, '暱稱'), i);
+}
+const myName = () => { const i = screen.querySelector<HTMLInputElement>('.name input'); if (i) { settings.name = cleanName(i.value, ''); save(); } return settings.name || '玩家'; };
+
+function home(): void {
+  leaveRoom(); startDemo();
+  show(h('section', { className: 'home' }, h('div', { html: LOGO }), h('nav', null, nameField(), row('單人練習', soloMenu, 'main'), row('雙人對戰', () => void host('duel'), 'main'), row('四人混戰', () => void host('ffa'), 'main'), h('div', { className: 'minor' }, row('加入房間', () => joinMenu()), row('操作說明', help), row('設定', options)))));
+}
+function soloMenu(): void {
+  const name = myName(), pick = (d: typeof settings.difficulty) => () => { settings.difficulty = d; save(); [...seg.children].forEach((c, i) => c.classList.toggle('on', ['easy', 'normal', 'hard'][i] === d)); };
+  const seg = h('div', { className: 'seg', role: 'group', ariaLabel: 'AI 難度' }, ...(['easy', 'normal', 'hard'] as const).map((d, i) => h('button', { className: d === settings.difficulty ? 'on' : '', onclick: click(pick(d)) }, ['輕鬆', '普通', '凶猛'][i])));
+  show(page('單人練習', home, h('p', { className: 'note' }, '對上三名電腦,彼此也會互打。只有一條命,最後存活的人獲勝。'), seg, h('div', { className: 'acts' }, h('button', { className: 'go', onclick: click(() => { goFull(); startSolo(name); }) }, '開打'), h('button', { className: 'ghost', onclick: click(() => void host('solo')) }, '同步到大螢幕'))));
+}
+async function host(mode: Mode): Promise<void> {
+  myName(); show(page(MODE_INFO[mode].label, home, h('p', { className: 'note' }, '建立房間中…')));
+  try { enter(await createRoom(mode)); } catch { show(page(MODE_INFO[mode].label, home, h('p', { className: 'note' }, '連不上伺服器。請檢查網路後再試一次。'), h('div', { className: 'acts' }, h('button', { className: 'go', onclick: click(() => void host(mode)) }, '重試')))); }
+}
+function joinMenu(code = ''): void {
+  const i = h('input', { className: 'code', value: code, maxLength: 4, placeholder: 'ABCD', autocapitalize: 'characters', autocomplete: 'off', spellcheck: false, ariaLabel: '房間代碼', oninput: () => { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); } }) as HTMLInputElement;
+  const go = () => { if (i.value.length === 4) { myName(); goFull(); enter(i.value); } else i.focus(); };
+  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  show(page('加入房間', home, nameField(), i, h('div', { className: 'acts' }, h('button', { className: 'go', onclick: click(go) }, '加入'))));
+}
+function help(): void {
+  const it = (a: string, b: string) => h('div', null, h('dt', null, a), h('dd', null, b));
+  show(page('操作說明', home, h('dl', { className: 'help' }, it('左拇指', '拖曳移動'), it('右側空白處', '滑動轉視角'), it('按住射擊鈕', '拉開橡皮筋;同一根手指滑動就能瞄準,放開即發射。左右各有一顆'), it('拉滿', '準星外圈轉金色,傷害 35、擊退最遠'), it('閃避鈕', '往移動方向翻滾,短暫無敵,2 秒冷卻'), it('反彈', '尺、鉛筆盒、削鉛筆機會彈,最多兩次。橡皮擦和簿本會吸掉'), it('制高點', '沿簿本階梯直接走上鉛筆盒,木尺天橋通往兩側字典'), it('空投', '聽到提示就看箭頭,落地後走過去就吃到。有無敵、加速、隱形,也有會害到自己的抽抽樂'), it('桌緣缺口', '重擊能把對手推下桌'), it('勝負', '只有一條命,撐到最後一人獲勝'), isTouch ? null as never : it('電腦', 'WASD 移動,滑鼠瞄準與左鍵射擊,空白鍵或右鍵閃避'))));
+}
+function options(): void {
+  const range = (l: string, k: 'sens' | 'sfx' | 'music', min: number, max: number) => h('label', null, h('span', null, l), h('input', { type: 'range', min, max, step: 0.05, value: settings[k], oninput: (e: Event) => { settings[k] = Number((e.target as HTMLInputElement).value); save(); sfx.volume = settings.sfx; sfx.musicVolume = settings.music; sfx.apply(); } }));
+  const tog = (l: string, k: 'assist' | 'shake' | 'fps' | 'leftFire') => h('label', null, h('span', null, l), h('input', { type: 'checkbox', checked: settings[k], onchange: (e: Event) => { settings[k] = (e.target as HTMLInputElement).checked; save(); } }));
+  const q = h('select', { onchange: () => { settings.quality = (q as HTMLSelectElement).value as typeof settings.quality; save(); if (!playing) location.reload(); else toast('下次開啟時套用'); } }, ...([['auto', '自動'], ['low', '低'], ['mid', '中'], ['high', '高']] as const).map(([v, t]) => h('option', { value: v, selected: settings.quality === v }, t)));
+  show(page('設定', playing ? pauseMenu : home, h('div', { className: 'opts' }, range('視角靈敏度', 'sens', 0.4, 2.2), range('音效', 'sfx', 0, 1), range('音樂', 'music', 0, 1), tog('輕微瞄準輔助', 'assist'), tog('左側射擊鈕', 'leftFire'), tog('鏡頭震動', 'shake'), tog('顯示 FPS', 'fps'), h('label', null, h('span', null, '畫質'), q))));
+}
+function pauseMenu(): void {
+  paused = true; input.enabled = false; input.reset(); if (document.pointerLockElement) document.exitPointerLock();
+  show(h('section', { className: 'page pausep' }, h('h2', null, room ? '對戰仍在進行' : '暫停'), h('div', { className: 'acts col' }, h('button', { className: 'go', onclick: click(resume) }, '繼續'), h('button', { className: 'ghost', onclick: click(options) }, '設定'), h('button', { className: 'ghost', onclick: click(home) }, '離開'))));
+}
+function resume(): void { paused = false; hud.fire2.hidden = !settings.leftFire; screen.hidden = true; input.enabled = true; }
+hud.menu.addEventListener('click', () => { if (!paused && playing) pauseMenu(); });
+input.onLock = (l) => { if (!l && playing && !paused && !ended && !isTouch) pauseMenu(); };
+
+// ---------- 房間 ----------
+function leaveRoom(): void { room?.leave(); room = null; state = null; you = -1; if (location.search.includes('room=')) history.replaceState(null, '', '/play'); }
+function enter(code: string): void {
+  leaveRoom(); history.replaceState(null, '', `/play?room=${code}`);
+  room = new RoomClient(code, 'player', settings.name || '玩家', {
+    welcome: (y, r) => { you = y; state = r; if (r.status !== 'playing') { if (playing) endGame(); lobby(); if (r.mode === 'solo') room?.send({ t: 'opts', difficulty: settings.difficulty }); } },
+    room: (r) => { const was = state?.status; state = r; if (r.status === 'result' && r.results) { if (was === 'playing' || !ended) showResult(r.results); else refreshAgain(); } else if (r.status === 'lobby') lobby(); },
+    start: (mode, names, bots, rules) => {
+      // 斷線重連時沿用同一場,只重設輸入序號
+      if (session instanceof NetSession && playing && !ended && session.names.join() === names.join() && session.mode === mode) { session.resume(); return; }
+      begin(new NetSession(mode, names, bots, you, { sendInput: (b) => room?.sendInput(b) }, 0, rules));
+    },
+    snap: (s) => { if (session instanceof NetSession) session.onSnapshot(s, performance.now()); },
+    events: (k, ev) => { if (session instanceof NetSession) session.onEvents(k, ev, performance.now()); },
+    link: (l) => hud.setNet(l === 'retry' ? '重新連線中…' : ''),
+    error: (_c, msg) => { room = null; state = null; playing = false; hud.root.hidden = true; history.replaceState(null, '', '/play'); startDemo(); show(page('無法加入', home, h('p', { className: 'note' }, msg), h('div', { className: 'acts' }, h('button', { className: 'go', onclick: click(() => joinMenu()) }, '輸入其他代碼'), h('button', { className: 'ghost', onclick: () => { location.href = `/spectate?room=${code}`; } }, '改用觀戰')))); },
+  });
+  show(page('加入房間', home, h('p', { className: 'note' }, `連線到 ${code}…`)));
+}
+function lobby(): void {
+  const r = state; if (!r || !room) return; if (playing) { playing = false; hud.root.hidden = true; } if (!demo) startDemo(); ended = false;
+  const mine = r.seats.find((s) => s.slot === you), isHost = !!mine?.host, solo = r.mode === 'solo', n = MODE_INFO[r.mode].humans, qr = h('div', { className: 'qr' }), link = h('p', { className: 'url' });
+  void shareOrigin().then((o) => { const u = solo ? `${o}/spectate?room=${r.code}` : `${o}/play?room=${r.code}`; qr.innerHTML = qrSvg(u); link.textContent = solo ? u.replace(/^https?:\/\//, '') : `大螢幕觀戰 ${o.replace(/^https?:\/\//, '')}/spectate?room=${r.code}`; });
+  const seats = h('ol', { className: 'seats' }, ...Array.from({ length: n }, (_, i) => { const s = r.seats.find((q) => q.slot === i), e = h('li', { className: s ? (s.ready ? 'ok' : '') : 'empty' }, h('i'), h('span', null, s ? s.name : r.fillBots && !solo ? '電腦' : '等待加入'), h('em', null, s ? (!s.connected ? '斷線' : s.ready ? '準備好了' : s.host ? '房主' : '') : '')); e.style.setProperty('--c', TEAM_CSS[i]); return e; }));
+  const start = h('button', { className: 'go', disabled: !solo && !r.canStart, onclick: click(() => { goFull(); if (solo) { room?.send({ t: 'ready', v: true }); setTimeout(() => room?.send({ t: 'start' }), 120); } else room?.send({ t: 'start' }); }) }, '開始');
+  const ready = h('button', { className: mine?.ready ? 'ghost' : 'go', onclick: click(() => { goFull(); room?.send({ t: 'ready', v: !mine?.ready }); }) }, mine?.ready ? '取消準備' : '準備');
+  const bots = r.mode === 'ffa' && isHost ? h('label', { className: 'fill' }, h('input', { type: 'checkbox', checked: r.fillBots, onchange: (e: Event) => room?.send({ t: 'opts', fillBots: (e.target as HTMLInputElement).checked }) }), h('span', null, '空位補電腦')) : '';
+  show(h('section', { className: 'page lobby' }, h('header', null, back(home), h('h2', null, MODE_INFO[r.mode].label)), h('div', { className: 'lob' }, h('div', { className: 'inv' }, qr, h('div', { className: 'bigcode', ariaLabel: `房間代碼 ${r.code}` }, r.code), link), h('div', { className: 'who' }, solo ? h('p', { className: 'note' }, r.spectators ? '大螢幕已連上。' : '用電腦或電視打開上方網址,就能同步轉播。') : seats, bots, h('div', { className: 'acts' }, solo ? '' : ready, isHost || solo ? start : ''), !solo && !isHost ? h('p', { className: 'note' }, '全員準備後由房主開始') : ''))));
+}
+
+// ---------- 對戰 ----------
+function startDemo(): void { if (demo) return; playing = false; ended = false; hud.root.hidden = true; input.enabled = false; sfx.stopMusic(); demo = new LocalSession('', 'normal', true); session = null; stage.hideId = -1; stage.tagThrough = false; stage.setArena(demo.arena, 4); stage.hook(demo.bands); }
+function startSolo(name: string): void { leaveRoom(); begin(new LocalSession(name, settings.difficulty)); soloResult = false; }
+function begin(s: Session): void {
+  demo = null; session = s; playing = true; paused = false; ended = false; stage.setArena(s.arena, s.names.length); stage.hook(s.bands); stage.tagThrough = false; stage.hideId = s.me; stage.warm();
+  input.reset(); input.face(s.arena.spawns[s.me].yaw); input.enabled = true; Object.assign(cam, { shake: 0, kick: 0, roll: 0, dead: 0, dodge: 9, y: 0, gone: 0 }); spec = null; watching = -1; hud.start(s); hud.root.hidden = false; hud.fire2.hidden = !settings.leftFire; screen.hidden = true; lastCount = 9; sfx.unlock(); sfx.startMusic();
+}
+function endGame(): void { playing = false; ended = true; input.enabled = false; input.reset(); if (document.pointerLockElement) document.exitPointerLock(); sfx.stopMusic(); sfx.tension(0); }
+function showResult(rows: ResultRow[]): void {
+  endGame(); hud.root.hidden = true; const me = rows.find((r) => r.id === (session?.me ?? you)), win = me?.rank === 1, tie = rows.filter((r) => r.rank === 1).length > 1;
+  const again = h('button', { className: 'go again', onclick: click(() => { if (room) { room.send({ t: 'again' }); refreshAgain(true); } else startSolo(settings.name || '玩家'); }) }, '再來一局');
+  show(h('section', { className: 'page result' }, h('h1', null, win ? (tie ? '並列第一' : '你贏了') : `第 ${me?.rank ?? '-'} 名`), h('ol', { className: 'table' }, h('li', { className: 'th' }, h('b'), h('span'), h('em', null, '擊倒'), h('em', null, '傷害'), h('em', null, '命中'), h('em', null, '存活')), ...rows.map((r) => { const e = h('li', { className: r === me ? 'me' : '' }, h('b', null, String(r.rank)), h('span', null, r.name), h('em', null, String(r.kos)), h('em', null, String(r.damage)), h('em', null, r.shots ? `${Math.round((r.hits / r.shots) * 100)}%` : '-'), h('em', null, `${Math.round(r.time)}秒`)); e.style.setProperty('--c', TEAM_CSS[r.id]); return e; })), h('p', { className: 'note wait' }), h('div', { className: 'acts' }, again, room ? h('button', { className: 'ghost', onclick: click(() => room?.send({ t: 'lobby' })) }, '回房間') : '', h('button', { className: 'ghost', onclick: click(home) }, '主選單'))));
+  refreshAgain();
+}
+function refreshAgain(sent = false): void { const w = screen.querySelector('.wait'); if (!w || !state) return; const on = state.seats.filter((s) => s.connected), n = on.filter((s) => s.ready).length, me = on.find((s) => s.slot === you); if (on.length > 1 && (n || sent)) w.textContent = me?.ready || sent ? `等待其他玩家(${Math.max(n, 1)}/${on.length})` : `${n}/${on.length} 位玩家想再來一局`; }
+
+let lastCount = 9, lastSec = -1, wasFull = false;
+function onEvent(e: GameEvent, s: Session): void {
+  const f = s.frame, me = s.me, mp = f.players[me]; stage.onEvent(e, f); hud.onEvent(e, f, me, input.yaw);
+  switch (e.e) {
+    case 'shot': if (e.i) break; if (e.o === me) { sfx.play('twang', 0.75, 0.15 + e.c * 0.75); cam.kick = 0.5 + e.c; stage.hands.onShot(e.c); navigator.vibrate?.(e.c > 0.9 ? 22 : 10); } else sfx.at('twang', e.p[0], e.p[1], e.p[2], 0.85, 0.15 + e.c * 0.75); break;
+    case 'hit':
+      if (e.t === me) { sfx.play('hurt', 0.7 + e.c * 0.3); cam.shake = 0.5 + e.c * 0.5; const l = Math.hypot(e.k[0], e.k[1]) || 1; stage.hands.onHit((e.k[0] * Math.cos(input.yaw) - e.k[1] * Math.sin(input.yaw)) / l, e.c); navigator.vibrate?.(45); }
+      else if (e.f === me) sfx.play('hit', 0.75 + e.c * 0.25, 0.9 + e.c * 0.25); else sfx.at('hit', e.p[0], e.p[1], e.p[2], 0.6); break;
+    case 'ko': if (e.v === me) { sfx.play('ko', 0.9); cam.dx = e.d[0]; cam.dz = e.d[1]; navigator.vibrate?.([60, 40, 60]); } else if (e.k === me) { sfx.play('ko', 0.8); sfx.play('point', 0.8); navigator.vibrate?.([18, 30, 30]); } else sfx.at('ko', e.p[0], e.p[1], e.p[2], 0.5); break;
+    case 'dodge': if (e.v === me) { sfx.play('dodge', 0.6); const sd = e.d[0] * Math.cos(input.yaw) - e.d[1] * Math.sin(input.yaw); cam.dodge = 0; cam.dodgeSide = sd; stage.hands.onDodge(sd); } else { const p = f.players[e.v]; sfx.at('dodge', p.x, 1, p.z, 0.4); } break;
+    case 'evade': if (e.v === me) { sfx.play('evade', 0.8); navigator.vibrate?.(12); } break;
+    case 'drop': sfx.play('drop', 0.6); break;
+    case 'block': if (e.v === me) { sfx.play('block', 0.8); navigator.vibrate?.(15); } else sfx.at('block', e.p[0], e.p[1], e.p[2], 0.9); break;
+    case 'take': { const mine = e.v === me || e.o === me, bad = (e.v === me && e.g === 'stuck') || (e.v !== me && e.g === 'glue' && mp?.alive); if (e.o >= 0 && mine) sfx.play('swap', 0.9); else if (bad) sfx.play('bad', 0.7); else if (mine) sfx.play('item', 0.7); else sfx.at('item', e.p[0], e.p[1], e.p[2], 0.45); if (mine || bad) navigator.vibrate?.(25); break; }
+    case 'fall': { const p = f.players[e.v]; sfx.at('fall', p.x, 0, p.z, 0.7); break; }
+    case 'spawn': if (e.v === me) { input.face(e.yaw); sfx.play('spawn', 0.6); } break;
+    case 'phase': if (e.s === 'play') { hud.say('開打', 'begin', 0.7); sfx.play('go', 0.7); } if (e.s === 'bell') { if (s.rules === 'timed') sfx.bell(); else sfx.play('go', 0.5, 0.75); sfx.setIntense(true); } if (e.s === 'over') { sfx.bell(); if (mp && s.rules === 'timed') hud.say('時間到', '', 2); } break;
+  }
+}
+
+const camPos = new THREE.Vector3();
+function placeCamera(dt: number, s: Session): void {
+  const p = s.frame.players[s.me], c = stage.camera, sh = settings.shake ? 1 : 0;
+  cam.shake *= Math.exp(-8 * dt); cam.kick *= Math.exp(-15 * dt); cam.dodge += dt;
+  const out = !p.alive || p.falling; cam.dead += ((out ? 1 : 0) - cam.dead) * (out ? 1 - Math.exp(-6 * dt) : 1); stage.hideId = out ? -1 : s.me;
+  c.rotation.order = 'YXZ'; if (Math.abs(p.y - cam.y) > 1.3 || p.falling) cam.y = p.y; else cam.y += (p.y - cam.y) * (1 - Math.exp(-15 * dt)); cam.gone = out ? cam.gone + dt : 0;
+  if (out && s.rules === 'survival' && !p.alive && cam.gone > 1.9 && s.frame.phase !== 'over') { watch(dt, s); return; }
+  if (!out) {
+    const dg = cam.dodge < 0.36 ? Math.sin((cam.dodge / 0.36) * Math.PI) : 0, w = Math.sin(stage.time * 47) * cam.shake * 0.012 * sh;
+    c.position.set(p.x, cam.y + BAL.eyeHeight - dg * 0.3, p.z); c.rotation.set(input.pitch + cam.kick * 0.008 * sh + w, input.yaw + w * 0.6, -cam.dodgeSide * dg * 0.045 * sh);
+    const f = 74 + s.self.charge * -3.5 + dg * 3 + (p.fast ? 5 : 0) - (p.slow ? 3 : 0); if (Math.abs(c.fov - f) > 0.05) { c.fov += (f - c.fov) * (1 - Math.exp(-14 * dt)); c.updateProjectionMatrix(); }
+  } else {
+    // 被擊倒:鏡頭退到身後,看得到自己如何倒下
+    const k = cam.dead, bx = Math.sin(input.yaw), bz = Math.cos(input.yaw), ty = Math.max(-2, p.y); let ex = bx * 3.6 * k, ez = bz * 3.6 * k; const hy = 1.3 + 1.7 * k, hh = sweepWorld(s.arena, p.x, Math.max(0, ty) + 1.3, p.z, ex, hy - 1.3, ez, 0.35, false); if (hh) { ex *= Math.max(0.15, hh.t - 0.08); ez *= Math.max(0.15, hh.t - 0.08); }
+    c.position.set(p.x + ex, Math.max(0.6, ty + hy), p.z + ez); camPos.set(p.x, ty + 0.4, p.z); c.lookAt(camPos);
+  }
+}
+
+const pv = new THREE.Vector3();
+/** 空投在畫面上的位置;看不到的貼到邊緣 */
+function pins(f: Frame, me: PV): Parameters<typeof hud.drops>[0] {
+  const c = stage.camera, W = innerWidth, H = innerHeight; c.updateMatrixWorld();
+  return f.items.slice(0, 2).map((it) => {
+    pv.set(it.x, it.y + 1.75 + stage.items.height(it.id), it.z).applyMatrix4(c.matrixWorldInverse); const front = pv.z < -0.1, sx = pv.x, sy = pv.y; pv.applyMatrix4(c.projectionMatrix);
+    let x = pv.x, y = pv.y; const edge = !front || Math.abs(x) > 0.84 || Math.abs(y) > 0.74; if (edge) { const l = Math.hypot(sx, front ? sy : 0.0001) || 1, ux = sx / l, uy = front ? sy / l : 0, k = Math.min(0.6 / Math.max(1e-4, Math.abs(ux)), 0.5 / Math.max(1e-4, Math.abs(uy))); x = ux * k; y = uy * k; }
+    return { id: it.id, k: it.k, x: (x * 0.5 + 0.5) * W, y: (-y * 0.5 + 0.5) * H, edge, rot: (Math.atan2(x, y) * 180) / Math.PI, dist: Math.hypot(it.x - me.x, it.z - me.z), air: it.air > 0 };
+  });
+}
+
+/** 出局後觀戰:先跟擊倒自己的人,點畫面換人 */
+function watch(dt: number, s: Session, next = false): void {
+  const f = s.frame, l = living(f).filter((p) => p.alive); if (!l.length) return;
+  if (!spec) { spec = new Director(s.arena); stage.tagThrough = true; const k = hud.killerId; watching = l.some((p) => p.id === k) ? k : l[0].id; if (!room) hud.after.append(h('button', { className: 'go', onclick: click(() => startSolo(settings.name || '玩家')) }, '再來一局'), h('button', { className: 'ghost', onclick: click(home) }, '主選單')); }
+  if (next || !l.some((p) => p.id === watching)) { const i = l.findIndex((p) => p.id > watching); watching = l[i < 0 ? 0 : i].id; }
+  if (spec.shot.a !== watching || spec.shot.kind !== 'chase') { spec.manual({ kind: 'chase', a: watching, b: -1 }); const n = h('b', null, f.players[watching].name); n.style.color = TEAM_CSS[watching]; hud.watch.textContent = ''; hud.watch.append('觀戰 ', n, l.length > 1 ? '  點畫面換人' : ''); }
+  spec.update(dt, f); const c = stage.camera; c.position.copy(spec.pos); c.lookAt(spec.look); if (Math.abs(c.fov - spec.fov) > 0.05) { c.fov = spec.fov; c.updateProjectionMatrix(); }
+}
+hud.touch.addEventListener('pointerdown', () => { if (spec && session && playing) watch(0, session, true); });
+
+// ---------- 主迴圈 ----------
+let last = performance.now(), fpsT = 0, fpsN = 0, fps = 60, slowT = 0; const times: number[] = [];
+function loop(now: number): void {
+  requestAnimationFrame(loop); const raw = (now - last) / 1000; last = now; const dt = Math.min(0.1, raw); fpsT += raw; fpsN++; if (raw < 1) { times.push(raw * 1000); if (times.length > 3600) times.shift(); }
+  if (fpsT > 0.5) { fps = Math.round(fpsN / fpsT); fpsT = 0; fpsN = 0; slowT = fps < 50 && !document.hidden ? slowT + 1 : 0; if (slowT >= 4) { stage.setScale(stage.scale - 0.12); slowT = 0; } }
+  if (demo) {
+    const none = { mx: 0, mz: 0, yaw: 0, pitch: 0, btn: 0 }; for (const e of demo.update(dt, none)) stage.onEvent(e, demo.frame); if (demo.results()) { demo = null; startDemo(); return; }
+    const a = now * 0.00006 + 0.7, c = stage.camera; c.fov = 50; c.updateProjectionMatrix(); c.position.set(Math.sin(a) * 27, 11 + Math.sin(a * 1.7) * 2, Math.cos(a) * 23); c.lookAt(innerWidth > innerHeight ? -Math.cos(a) * 5 : 0, 0, innerWidth > innerHeight ? Math.sin(a) * 5 : 0); stage.render(dt, demo.frame, demo.bands, null); return;
+  }
+  const s = session; if (!s) return;
+  if (paused && !room) { stage.render(0, s.frame, s.bands, null); return; }
+  const me0 = s.frame.players[s.me]; const on = playing && !paused ? input.assist(dt, me0, s.frame.players, s.arena) : -1;
+  for (const e of s.update(dt, input.read())) onEvent(e, s);
+  const f = s.frame, me = f.players[s.me];
+  if (f.phase === 'countdown') { const n = Math.ceil(f.countdown); if (n !== lastCount && n > 0) { lastCount = n; hud.say(String(n), 'count', 1); sfx.play('tick', 0.6); } }
+  if (f.phase === 'bell' && s.rules === 'timed') { const n = Math.ceil(f.time); if (n !== lastSec && n <= 5 && n > 0) sfx.play('tick', 0.7); lastSec = n; }
+  placeCamera(dt, s); sfx.listener(stage.camera.position.x, 1.4, stage.camera.position.z, input.yaw);
+  const charging = playing && me.alive && s.self.charging; sfx.tension(charging ? Math.max(0.02, s.self.charge) : 0); const full = charging && s.self.charge >= 1; if (full && !wasFull) { sfx.play('full', 0.5); navigator.vibrate?.(14); } wasFull = full;
+  const fp = stage.hideId === s.me && playing; hud.root.classList.toggle('dead', !fp); hud.root.classList.toggle('spec', !!spec && playing);
+  stage.render(dt, f, s.bands, fp ? { id: s.me, alive: me.alive, charging: s.self.charging, charge: s.self.charge, speed: Math.hypot(me.vx, me.vz), dodging: me.dodging, yaw: input.yaw, pitch: input.pitch, bell: f.phase === 'bell', ammo: s.self.ammo } : null);
+  if (playing) hud.drops(fp ? pins(f, me) : []);
+  if (playing) hud.update(dt, f, s, on, room ? room.ping : null, settings.fps ? fps : null);
+  if (!room && !soloResult && s.results()) { soloResult = true; const r = s.results()!; playing = false; input.enabled = false; setTimeout(() => { if (session === s) showResult(r); }, 1100); }
+}
+
+/** 進入全螢幕並鎖定橫向;iPhone Safari 不支援,改由「加入主畫面」取得全螢幕。 */
+function goFull(): void {
+  if (!isTouch) return; const d = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  if (!document.fullscreenElement) { if (d.requestFullscreen) void d.requestFullscreen({ navigationUI: 'hide' }).then(() => (screen_ as { lock?: (o: string) => Promise<void> }).lock?.('landscape').catch(() => undefined)).catch(() => undefined); else d.webkitRequestFullscreen?.(); }
+}
+const screen_ = window.screen.orientation ?? {};
+addEventListener('resize', () => stage.resize()); addEventListener('orientationchange', () => setTimeout(() => stage.resize(), 200));
+document.addEventListener('visibilitychange', () => { if (document.hidden) { sfx.suspend(); if (playing && !room && !paused) pauseMenu(); } else { sfx.unlock(); last = performance.now(); } });
+document.addEventListener('gesturestart', (e) => e.preventDefault()); addEventListener('pointerdown', () => sfx.unlock(), { capture: true });
+sfx.volume = settings.sfx; sfx.musicVolume = settings.music;
+
+/** 自動化測試與效能量測入口(唯讀用途) */
+Object.assign(window, { __rf: { get session() { return session; }, get room() { return room; }, get state() { return state; }, get you() { return you; }, get playing() { return playing; }, input, stage, times, get fps() { return fps; } } });
+
+const code = new URLSearchParams(location.search).get('room')?.toUpperCase();
+home();
+if (code && /^[A-Z0-9]{4}$/.test(code)) {
+  history.replaceState(null, '', `/play?room=${code}`);
+  let back_ = false; try { back_ = !!localStorage.getItem(`rf-token-${code}`); } catch { /* 無痕 */ }
+  if (back_) enter(code); else joinMenu(code);
+}
+requestAnimationFrame(loop);

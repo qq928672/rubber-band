@@ -1,0 +1,476 @@
+import { BAL, BOT_NAMES, DEFAULT_RULES, DT, ITEMS, ITEM_KINDS, TICK_RATE, type Ammo, type Difficulty, type ItemEffect, type ItemKind, type Mode, type Rules } from './config';
+import { buildArena, type Arena } from './arena';
+import { bandDamage, bandRadius, groundAt, launchBand, pushOut, shotSpread, stepBand, sweepPlayer, lineClear, type Band } from './physics';
+import { BotBrain, navFor } from './ai';
+
+export const BTN_FIRE = 1;
+export const BTN_DODGE = 2;
+
+export interface Cmd { seq: number; mx: number; mz: number; yaw: number; pitch: number; btn: number }
+
+/** 可被客戶端預測的個人狀態 */
+export interface Body {
+  x: number; y: number; z: number;
+  vx: number; vz: number;
+  kx: number; kz: number; vy: number;
+  yaw: number; pitch: number;
+  charge: number; charging: boolean;
+  fireCd: number; dodgeCd: number; dodgeT: number; ddx: number; ddz: number;
+  inv: number;
+  /** 道具效果剩餘秒數 */
+  fast: number; slow: number; shield: number; ghost: number;
+  /** 特殊橡皮筋種類與剩餘發數 */
+  ammo: Ammo; ammoN: number;
+  alive: boolean; falling: boolean;
+  btn: number;
+}
+/** air = 距離落地的秒數,0 = 已落地可拾取 */
+export interface Item { id: number; k: ItemKind; x: number; y: number; z: number; air: number }
+
+export interface Player extends Body {
+  id: number; name: string; bot: boolean; connected: boolean;
+  hp: number; score: number; kos: number; deaths: number; damage: number; shots: number; hits: number; streak: number;
+  respawnT: number; protect: boolean;
+  lastHitBy: number; lastHitTick: number;
+  queue: Cmd[]; credits: number; starve: number; lastSeq: number;
+  /** 射擊者畫面落後伺服器的 tick 數(延遲補償用) */
+  viewLag: number;
+  hx: Float32Array; hy: Float32Array; hz: Float32Array;
+  /** 剩餘命數、出局 tick(-1 = 仍在場)、離線秒數 */
+  lives: number; out: number; gone: number;
+}
+
+export type GameEvent =
+  | { e: 'shot'; id: number; o: number; seq: number; p: [number, number, number]; v: [number, number, number]; c: number; k: Ammo; i: number }
+  | { e: 'hit'; id: number; f: number; t: number; d: number; hp: number; p: [number, number, number]; k: [number, number]; c: number; b: number }
+  | { e: 'ko'; v: number; k: number; pts: number; fall: boolean; st: number; b: number; c: number; p: [number, number, number]; d: [number, number] }
+  | { e: 'spawn'; v: number; x: number; z: number; yaw: number }
+  | { e: 'dodge'; v: number; d: [number, number] }
+  | { e: 'evade'; v: number; o: number }
+  /** 空投出現,開始降落 */
+  | { e: 'drop'; k: ItemKind; p: [number, number, number] }
+  /** 吃到道具:k 外觀、g 實際效果、o 互換對象 */
+  | { e: 'take'; v: number; k: ItemKind; g: ItemEffect; o: number; p: [number, number, number] }
+  /** 橡皮筋被護貝膜擋下 */
+  | { e: 'block'; id: number; v: number; p: [number, number, number] }
+  | { e: 'fall'; v: number }
+  | { e: 'lead'; v: number }
+  | { e: 'phase'; s: Phase };
+export type Phase = 'countdown' | 'play' | 'bell' | 'over';
+
+export interface Seat { name: string; bot: boolean; difficulty?: Difficulty }
+export interface ResultRow { id: number; name: string; bot: boolean; score: number; kos: number; deaths: number; damage: number; shots: number; hits: number; rank: number; time: number }
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+export function newBody(): Body {
+  return { x: 0, y: 0, z: 0, vx: 0, vz: 0, kx: 0, kz: 0, vy: 0, yaw: 0, pitch: 0, charge: 0, charging: false, fireCd: 0, dodgeCd: 0, dodgeT: 0, ddx: 0, ddz: 0, inv: 0, fast: 0, slow: 0, shield: 0, ghost: 0, ammo: 0, ammoN: 0, alive: true, falling: false, btn: 0 };
+}
+
+export interface StepOut { fired: number; kind: Ammo; dodged: boolean; fell: boolean }
+const out: StepOut = { fired: -1, kind: 0, dodged: false, fell: false };
+
+/** 單一玩家的一個 tick。伺服器權威運算與客戶端預測共用。frozen = 倒數或結束。 */
+export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen: boolean): StepOut {
+  out.fired = -1; out.dodged = false; out.fell = false;
+  if (!frozen) {
+    p.fireCd = Math.max(0, p.fireCd - DT);
+    p.dodgeCd = Math.max(0, p.dodgeCd - DT);
+    p.inv = Math.max(0, p.inv - DT);
+    p.fast = Math.max(0, p.fast - DT); p.slow = Math.max(0, p.slow - DT); p.shield = Math.max(0, p.shield - DT); p.ghost = Math.max(0, p.ghost - DT);
+  }
+  const pressed = cmd.btn & ~p.btn;
+  p.btn = cmd.btn;
+  const act = p.alive && !p.falling;
+  if (act) { p.yaw = cmd.yaw; p.pitch = Math.max(-1.35, Math.min(1.35, cmd.pitch)); }
+
+  let mx = cmd.mx, mz = cmd.mz;
+  const ml = Math.hypot(mx, mz);
+  if (ml > 1) { mx /= ml; mz /= ml; }
+  const sy = Math.sin(p.yaw), cy = Math.cos(p.yaw);
+  // mz > 0 = 前進;mx > 0 = 右移
+  const wx = act && !frozen ? mx * cy - mz * sy : 0, wz = act && !frozen ? -mx * sy - mz * cy : 0;
+
+  if (act && !frozen) {
+    // 閃避
+    if (pressed & BTN_DODGE && p.dodgeCd <= 0) {
+      const l = Math.hypot(wx, wz);
+      if (l > 0.2) { p.ddx = wx / l; p.ddz = wz / l; } else { p.ddx = sy; p.ddz = cy; }
+      p.dodgeT = BAL.dodgeSeconds; p.dodgeCd = BAL.dodgeCooldown; p.inv = Math.max(p.inv, BAL.dodgeInvuln);
+      out.dodged = true;
+    }
+    // 蓄力與放開
+    if (cmd.btn & BTN_FIRE) {
+      if (!p.charging && p.fireCd <= 0) { p.charging = true; p.charge = 0; }
+      else if (p.charging) p.charge = Math.min(BAL.maxChargeSeconds, p.charge + DT);
+    } else if (p.charging) {
+      out.fired = p.charge / BAL.maxChargeSeconds;
+      out.kind = p.ammoN > 0 ? p.ammo : 0;
+      if (p.ammoN > 0 && --p.ammoN === 0) p.ammo = 0;
+      p.ghost = 0;
+      p.charging = false; p.charge = 0;
+      p.fireCd = bell ? BAL.bellFireCooldown : BAL.fireCooldown;
+    }
+  } else { p.charging = false; p.charge = 0; }
+
+  // 水平移動:加減速收斂,停步時有自然滑停
+  const speed = BAL.moveSpeed * (p.charging ? BAL.chargeMoveScale : 1) * (p.fast > 0 ? ITEMS.fastScale : 1) * (p.slow > 0 ? ITEMS.slowScale : 1);
+  const tx = wx * speed, tz = wz * speed;
+  const rate = (wx * wx + wz * wz > 0.01 ? BAL.accel : BAL.decel) * DT;
+  const ex = tx - p.vx, ez = tz - p.vz, el = Math.hypot(ex, ez);
+  if (el <= rate) { p.vx = tx; p.vz = tz; } else { p.vx += (ex / el) * rate; p.vz += (ez / el) * rate; }
+
+  let ux = p.vx, uz = p.vz;
+  if (p.dodgeT > 0) {
+    const k = BAL.dodgeSpeed * (0.45 + 0.55 * Math.min(1, (p.dodgeT / BAL.dodgeSeconds) * 1.6));
+    ux = p.ddx * k; uz = p.ddz * k;
+    p.vx = p.ddx * BAL.moveSpeed * 0.6; p.vz = p.ddz * BAL.moveSpeed * 0.6;
+    p.dodgeT = Math.max(0, p.dodgeT - DT);
+  }
+  const knock = Math.hypot(p.kx, p.kz);
+  p.x += (ux + p.kx) * DT; p.z += (uz + p.kz) * DT;
+  const kd = Math.exp(-BAL.knockDecay * DT);
+  p.kx *= kd; p.kz *= kd;
+  if (knock < 0.05) { p.kx = 0; p.kz = 0; }
+
+  if (p.falling) {
+    p.vy -= BAL.gravity * DT; p.y += p.vy * DT;
+    return out;
+  }
+  pushOut(p, BAL.playerRadius, arena, p.y);
+  const lx = arena.deskX, lz = arena.deskZ;
+  if (knock < BAL.edgeBreakSpeed) {
+    // 正常走路與閃避不會失足,只有被重擊才會掉下桌
+    const m = 0.3;
+    p.x = Math.max(-lx + m, Math.min(lx - m, p.x));
+    p.z = Math.max(-lz + m, Math.min(lz - m, p.z));
+  } else if (Math.abs(p.x) > lx + 0.1 || Math.abs(p.z) > lz + 0.1) {
+    p.falling = true; p.vy = 1.5; p.charging = false; p.charge = 0; p.dodgeT = 0;
+    out.fell = true;
+    return out;
+  }
+  // 垂直:階梯自動貼合,離開高台則自由落下
+  const g = Math.max(0, groundAt(arena, p.x, p.z, p.y));
+  if (p.vy === 0 && p.y - g <= BAL.stepUp + 0.02) p.y = g;
+  else {
+    p.vy -= BAL.gravity * DT; p.y += p.vy * DT;
+    if (p.y <= g) { p.y = g; p.vy = 0; }
+  }
+  return out;
+}
+
+const HIST = 16;
+
+export class Game {
+  readonly arena: Arena;
+  readonly players: Player[] = [];
+  bands: Band[] = [];
+  tick = 0;
+  phase: Phase = 'countdown';
+  countdown: number = BAL.countdownSeconds;
+  /** 計時制 = 剩餘秒數;存活制 = 已進行秒數 */
+  time = 0;
+  readonly rules: Rules;
+  private endT = -1;
+  items: Item[] = [];
+  /** 測試可關閉道具,專注驗證基本規則 */
+  itemsOn = true;
+  private itemT = ITEMS.first; private nextItem = 0;
+  leader = -1;
+  private bots: (BotBrain | null)[] = [];
+  private evaded = new Map<number, number>();
+  private rewind = new Map<number, number>();
+  private nextBand = 1;
+  private events: GameEvent[] = [];
+  readonly mode: Mode;
+  readonly rand: () => number;
+
+  constructor(mode: Mode, seats: Seat[], rand: () => number = Math.random, rules: Rules = DEFAULT_RULES, seconds: number = BAL.matchSeconds) {
+    this.mode = mode; this.rand = rand; this.rules = rules; this.time = rules === 'timed' ? seconds : 0;
+    this.arena = buildArena(mode);
+    seats.forEach((s, id) => {
+      const sp = this.arena.spawns[id];
+      this.players.push({
+        ...newBody(), x: sp.x, z: sp.z, yaw: sp.yaw,
+        id, name: s.name || BOT_NAMES[id], bot: s.bot, connected: true,
+        hp: BAL.maxHp, score: 0, kos: 0, deaths: 0, damage: 0, shots: 0, hits: 0, streak: 0,
+        respawnT: 0, protect: false, lastHitBy: -1, lastHitTick: -9999,
+        queue: [], credits: 0, starve: 0, lastSeq: 0, viewLag: 0,
+        lives: BAL.lives, out: -1, gone: 0,
+        hx: new Float32Array(HIST).fill(sp.x), hy: new Float32Array(HIST), hz: new Float32Array(HIST).fill(sp.z),
+      });
+      this.bots.push(s.bot ? new BotBrain(this, id, s.difficulty ?? 'normal') : null);
+    });
+  }
+
+  /** 下課鐘響(射擊加速、得分加倍)只屬於計時制;存活制的 bell 階段代表最後對決 */
+  get bell(): boolean { return this.phase === 'bell' && this.rules === 'timed'; }
+  get frozen(): boolean { return this.phase === 'countdown' || this.phase === 'over'; }
+
+  /** AI 目前鎖定的目標(真人回傳 -1),供 AI 分散火力 */
+  botTarget(id: number): number { return this.bots[id]?.target ?? -1; }
+
+  drain(): GameEvent[] { const e = this.events; this.events = []; return e; }
+
+  /** 收下玩家指令。只接受遞增序號,並限制佇列長度。 */
+  push(id: number, cmd: Cmd): void {
+    const p = this.players[id];
+    if (!p) return;
+    const last = p.queue.length ? p.queue[p.queue.length - 1].seq : p.lastSeq;
+    if (cmd.seq <= last || p.queue.length > 40) return;
+    p.queue.push(cmd);
+  }
+
+  step(): void {
+    if (this.phase === 'over') return;
+    this.tick++;
+    if (this.phase === 'countdown') {
+      this.countdown -= DT;
+      if (this.countdown <= 0) this.setPhase('play');
+    } else {
+      if (this.rules === 'timed') {
+        this.time = Math.max(0, this.time - DT);
+        if (this.time < 1e-6) { this.finish(); return; }
+        if (this.phase === 'play' && this.time <= BAL.bellSeconds) this.setPhase('bell');
+      } else if (this.survival()) return;
+    }
+
+    for (const p of this.players) {
+      const brain = this.bots[p.id];
+      if (brain) { this.apply(p, brain.think()); continue; }
+      // 每 tick 給 1 點額度:網路抖動可追趕,但長期速度不可能超過伺服器時間
+      p.credits = Math.min(p.credits + 1, 20);
+      const burst = p.queue.length > 5 ? 3 : p.queue.length > 2 ? 2 : 1;
+      let n = 0;
+      while (p.queue.length && p.credits >= 1 && n < burst) {
+        const c = p.queue.shift()!;
+        p.credits--; n++; p.lastSeq = c.seq; p.starve = 0;
+        this.apply(p, c);
+      }
+      if (!n && ++p.starve > 15) {
+        // 斷線或背景分頁:原地待命,取消蓄力而不誤射
+        if (p.charging) { p.charging = false; p.charge = 0; }
+        this.apply(p, { seq: p.lastSeq, mx: 0, mz: 0, yaw: p.yaw, pitch: p.pitch, btn: 0 });
+        p.credits = 0;
+      }
+    }
+    this.separate();
+    const hi = this.tick % HIST;
+    for (const p of this.players) { p.hx[hi] = p.x; p.hy[hi] = p.y; p.hz[hi] = p.z; }
+
+    if (!this.frozen) { this.stepBands(); if (this.itemsOn) this.stepItems(); }
+    for (const p of this.players) {
+      if (p.protect && p.inv <= 0) p.protect = false;
+      if (p.alive && p.falling && p.y < -7) this.knockOut(p, null);
+      if (!p.alive && p.out < 0) { p.respawnT -= DT; if (p.respawnT <= 0) this.respawn(p); }
+    }
+  }
+
+  /** 存活制流程。回傳 true 表示對戰已結束。 */
+  private survival(): boolean {
+    if (this.endT >= 0) { this.endT -= DT; if (this.endT < 0) { this.finish(); return true; } return false; }
+    this.time += DT;
+    for (const p of this.players) {
+      if (p.connected || p.out >= 0) { p.gone = 0; continue; }
+      p.gone += DT; if (p.gone > BAL.forfeitSeconds) this.forfeit(p.id);
+    }
+    const n = this.players.filter((p) => p.out < 0).length;
+    if (n <= 1) this.endT = BAL.endSeconds;
+    else if (n === 2 && this.players.length > 2 && this.phase === 'play') this.setPhase('bell');
+    return false;
+  }
+  /** 主動離開或離線過久:直接出局 */
+  forfeit(id: number): void {
+    const p = this.players[id];
+    if (!p || p.out >= 0 || this.rules !== 'survival' || this.phase === 'over') return;
+    p.lives = 0;
+    if (p.alive) { p.lastHitBy = -1; this.knockOut(p, null); } else { p.out = this.tick; p.respawnT = 0; }
+  }
+
+  private apply(p: Player, c: Cmd): void {
+    const o = stepBody(p, c, this.arena, this.bell, this.frozen);
+    if (o.dodged) this.events.push({ e: 'dodge', v: p.id, d: [r2(p.ddx), r2(p.ddz)] });
+    if (o.fell) this.events.push({ e: 'fall', v: p.id });
+    if (o.fired >= 0) {
+      const kind = o.kind, fired = o.fired; p.shots++;
+      // 出手即解除重生保護,避免無敵攻擊
+      if (p.protect) { p.protect = false; p.inv = 0; }
+      shotSpread(kind).forEach((a, i) => {
+        const b = launchBand(this.arena, this.nextBand++, p.id, p.x, p.y, p.z, p.yaw + a, p.pitch, fired, kind);
+        this.bands.push(b);
+        if (p.viewLag > 0) this.rewind.set(b.id, Math.min(BAL.maxRewindTicks, p.viewLag));
+        this.events.push({ e: 'shot', id: b.id, o: p.id, seq: c.seq, p: [b.x, b.y, b.z], v: [b.vx, b.vy, b.vz], c: b.charge, k: kind, i });
+      });
+    }
+  }
+
+  /** 場上道具:定時補充、先到先得 */
+  private stepItems(): void {
+    this.itemT -= DT;
+    if (this.itemT <= 0) { this.dropItem(); this.itemT = ITEMS.every; }
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (it.air > 0) { it.air = Math.max(0, it.air - DT); continue; }
+      let who: Player | null = null, bd: number = ITEMS.pickRadius;
+      for (const p of this.players) {
+        if (!p.alive || p.falling || Math.abs(p.y - it.y) > 1.1) continue;
+        const d = Math.hypot(p.x - it.x, p.z - it.z);
+        if (d < bd) { bd = d; who = p; }
+      }
+      if (who) { this.items.splice(i, 1); this.take(who, it); }
+    }
+  }
+  dropItem(kind?: ItemKind): void {
+    if (this.items.length >= ITEMS.max[this.mode]) return;
+    // 不在玩家腳邊憑空出現,也不重複同一個位置
+    const free = navFor(this.arena).itemPads.filter((s) => !this.items.some((i) => Math.hypot(i.x - s.x, i.z - s.z) < 8) && !this.players.some((p) => p.alive && Math.hypot(p.x - s.x, p.z - s.z) < 2.5));
+    if (!free.length) return;
+    const s = free[Math.floor(this.rand() * free.length)];
+    const k = kind ?? this.roll();
+    this.items.push({ id: (this.nextItem = (this.nextItem % 250) + 1), k, x: s.x, y: s.y, z: s.z, air: ITEMS.fallSeconds });
+    this.events.push({ e: 'drop', k, p: [s.x, s.y, s.z] });
+  }
+  private roll(): ItemKind {
+    let sum = 0; for (const k of ITEM_KINDS) sum += ITEMS.weight[k];
+    let v = this.rand() * sum;
+    for (const k of ITEM_KINDS) if ((v -= ITEMS.weight[k]) < 0) return k;
+    return 'mystery';
+  }
+  private take(p: Player, it: Item): void {
+    let g: ItemEffect;
+    if (it.k === 'mystery') { const pool: ItemEffect[] = ['shield', 'fast', 'glue', 'triple', 'giant', 'bouncy', 'heal', 'ghost', 'swap', 'stuck', 'stuck', 'stuck']; g = pool[Math.floor(this.rand() * pool.length)]; } else g = it.k;
+    let o = -1;
+    const others = this.players.filter((q) => q.id !== p.id && q.alive && !q.falling);
+    switch (g) {
+      case 'shield': p.shield = ITEMS.shieldSeconds; p.slow = 0; break;
+      case 'fast': p.fast = ITEMS.fastSeconds; p.slow = 0; break;
+      case 'stuck': p.slow = ITEMS.slowSeconds; p.fast = 0; break;
+      case 'glue': for (const q of others) if (q.shield <= 0) { q.slow = ITEMS.slowSeconds; q.fast = 0; } break;
+      case 'triple': p.ammo = 1; p.ammoN = ITEMS.tripleShots; break;
+      case 'giant': p.ammo = 2; p.ammoN = ITEMS.giantShots; break;
+      case 'bouncy': p.ammo = 3; p.ammoN = ITEMS.bouncyShots; break;
+      case 'heal': p.hp = Math.min(BAL.maxHp, p.hp + ITEMS.heal); break;
+      case 'ghost': p.ghost = ITEMS.ghostSeconds; break;
+      case 'swap': {
+        const q = others[Math.floor(this.rand() * others.length)];
+        if (!q) break;
+        o = q.id;
+        for (const k of ['x', 'y', 'z'] as const) { const t = p[k]; p[k] = q[k]; q[k] = t; }
+        // 位置歷史一併重設,延遲補償才不會打到換位前的殘影
+        for (const s of [p, q]) { s.vx = s.vz = s.kx = s.kz = s.vy = s.dodgeT = 0; s.hx.fill(s.x); s.hy.fill(s.y); s.hz.fill(s.z); }
+      }
+    }
+    this.events.push({ e: 'take', v: p.id, k: it.k, g, o, p: [r2(it.x), r2(it.y), r2(it.z)] });
+  }
+
+  /** 玩家互推,避免重疊 */
+  private separate(): void {
+    const ps = this.players, R = BAL.playerRadius * 2;
+    for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+      const a = ps[i], b = ps[j];
+      if (!a.alive || !b.alive || a.falling || b.falling || a.dodgeT > 0 || b.dodgeT > 0 || Math.abs(a.y - b.y) > 1.2) continue;
+      const dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
+      if (d2 >= R * R) continue;
+      const d = Math.sqrt(d2) || 1e-3, k = (R - d) * 0.25;
+      const nx = d2 > 1e-6 ? dx / d : 1, nz = d2 > 1e-6 ? dz / d : 0;
+      a.x -= nx * k; a.z -= nz * k; b.x += nx * k; b.z += nz * k;
+      pushOut(a, BAL.playerRadius, this.arena, a.y); pushOut(b, BAL.playerRadius, this.arena, b.y);
+    }
+  }
+
+  private stepBands(): void {
+    const keep: Band[] = [];
+    for (const b of this.bands) {
+      let lag = this.rewind.get(b.id) ?? 0;
+      const back = Math.floor(lag);
+      const end = stepBand(b, DT, this.arena, (x, y, z, dx, dy, dz) => {
+        let bt = 2, victim: Player | null = null;
+        for (const p of this.players) {
+          if (p.id === b.owner || !p.alive || p.falling) continue;
+          const i = (this.tick - back + HIST * 8) % HIST;
+          const t = sweepPlayer(x, y, z, dx, dy, dz, p.hx[i], p.hy[i], p.hz[i], BAL.playerHitRadius, BAL.playerHeight, bandRadius(b.kind));
+          if (t < 0 || t >= bt) continue;
+          if (p.inv > 0) {
+            const bit = 1 << p.id, seen = this.evaded.get(b.id) ?? 0;
+            if (!p.protect && !(seen & bit)) { this.evaded.set(b.id, seen | bit); this.events.push({ e: 'evade', v: p.id, o: b.owner }); }
+            continue;
+          }
+          bt = t; victim = p;
+        }
+        if (!victim) return false;
+        this.hit(b, victim, x + dx * bt, y + dy * bt, z + dz * bt);
+        return true;
+      });
+      if (lag > 0) { lag = Math.max(0, lag - 0.5); this.rewind.set(b.id, lag); }
+      if (end) { this.evaded.delete(b.id); this.rewind.delete(b.id); } else keep.push(b);
+    }
+    this.bands = keep;
+  }
+
+  private hit(b: Band, v: Player, x: number, y: number, z: number): void {
+    if (v.shield > 0) { this.events.push({ e: 'block', id: b.id, v: v.id, p: [r2(x), r2(y), r2(z)] }); return; }
+    const atk = this.players[b.owner];
+    const dmg = Math.min(v.hp, bandDamage(b.charge, b.bounces, b.kind));
+    v.hp -= dmg; atk.damage += dmg; atk.hits++;
+    v.lastHitBy = atk.id; v.lastHitTick = this.tick;
+    const l = Math.hypot(b.vx, b.vz) || 1;
+    let kn = (BAL.knockMin + (BAL.knockMax - BAL.knockMin) * b.charge) * 0.85 ** b.bounces * (b.kind === 2 ? ITEMS.giantKnock : b.kind === 1 ? ITEMS.tripleDamage : 1);
+    if (v.hp <= 0) kn *= 1.25;
+    const kx = (b.vx / l) * kn, kz = (b.vz / l) * kn;
+    v.kx += kx; v.kz += kz;
+    this.events.push({ e: 'hit', id: b.id, f: atk.id, t: v.id, d: dmg, hp: v.hp, p: [r2(x), r2(y), r2(z)], k: [r2(kx), r2(kz)], c: r2(b.charge), b: b.bounces });
+    if (v.hp <= 0) this.knockOut(v, b);
+  }
+
+  private knockOut(v: Player, b: Band | null): void {
+    if (!v.alive) return;
+    v.alive = false; v.hp = 0; v.deaths++; v.streak = 0; v.respawnT = BAL.respawnSeconds; v.charging = false; v.charge = 0; v.dodgeT = 0;
+    v.fast = v.slow = v.shield = v.ghost = v.ammoN = 0; v.ammo = 0;
+    if (this.rules === 'survival' && --v.lives <= 0) { v.lives = 0; v.out = this.tick; v.respawnT = 0; }
+    let killer: Player | null = null;
+    if (b) killer = this.players[b.owner];
+    else if (v.lastHitBy >= 0 && this.tick - v.lastHitTick < BAL.fallCreditSeconds * TICK_RATE) killer = this.players[v.lastHitBy];
+    let pts = 0;
+    if (killer && killer.id !== v.id) {
+      pts = this.bell ? BAL.bellKoPoints : BAL.koPoints;
+      killer.score += pts; killer.kos++; killer.streak++;
+    }
+    const kl = Math.hypot(v.kx, v.kz) || 1;
+    this.events.push({ e: 'ko', v: v.id, k: killer ? killer.id : -1, pts, fall: !b, st: killer?.streak ?? 0, b: b?.bounces ?? 0, c: r2(b?.charge ?? 0), p: [r2(v.x), r2(v.y), r2(v.z)], d: [r2(v.kx / kl), r2(v.kz / kl)] });
+    v.lastHitBy = -1;
+    const top = [...this.players].sort((a, c) => c.score - a.score || c.damage - a.damage)[0];
+    if (top.score > 0 && top.id !== this.leader) { this.leader = top.id; this.events.push({ e: 'lead', v: top.id }); }
+  }
+
+  private respawn(p: Player): void {
+    const foes = this.players.filter((q) => q.id !== p.id && q.alive && !q.falling);
+    let best = this.arena.spawns[0], bs = -Infinity;
+    for (const s of this.arena.spawns) {
+      let near = 40, seen = 0;
+      for (const f of foes) {
+        near = Math.min(near, Math.hypot(f.x - s.x, f.z - s.z));
+        if (lineClear(this.arena, f.x, 1.4, f.z, s.x, 1.1, s.z)) seen++;
+      }
+      const v = Math.min(near, 22) - seen * 4 + this.rand() * 5;
+      if (v > bs) { bs = v; best = s; }
+    }
+    Object.assign(p, newBody(), { x: best.x, z: best.z, yaw: best.yaw, btn: p.btn });
+    p.hp = BAL.maxHp; p.inv = BAL.respawnProtect; p.protect = true; p.lastHitBy = -1;
+    p.hx.fill(p.x); p.hy.fill(0); p.hz.fill(p.z);
+    this.events.push({ e: 'spawn', v: p.id, x: p.x, z: p.z, yaw: p.yaw });
+  }
+
+  private setPhase(s: Phase): void { this.phase = s; this.events.push({ e: 'phase', s }); }
+  private finish(): void { this.bands = []; this.setPhase('over'); }
+
+  results(): ResultRow[] {
+    const rows = this.players.map((p) => ({ id: p.id, name: p.name, bot: p.bot, score: p.score, kos: p.kos, deaths: p.deaths, damage: p.damage, shots: p.shots, hits: p.hits, rank: 0, time: Math.max(0, Math.round(((p.out < 0 ? this.tick : p.out) * DT - BAL.countdownSeconds) * 10) / 10), order: this.rules === 'survival' ? (p.out < 0 ? Infinity : p.out) : 0 }));
+    // 存活制先比誰撐得久,再比擊倒與傷害;計時制只比積分與傷害
+    rows.sort((a, b) => (a.order === b.order ? 0 : b.order - a.order) || b.score - a.score || b.damage - a.damage || a.id - b.id);
+    rows.forEach((r, i) => {
+      const q = rows[i - 1];
+      r.rank = q && q.order === r.order && q.score === r.score && q.damage === r.damage ? q.rank : i + 1;
+    });
+    return rows.map(({ order: _o, ...r }) => r);
+  }
+}

@@ -1,0 +1,1 @@
+{ "name": "橡皮筋武鬥場 RUBBER FIGHT", "short_name": "橡皮筋武鬥場", "start_url": "/play", "display": "fullscreen", "orientation": "landscape", "background_color": "#2a1c12", "theme_color": "#2a1c12", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

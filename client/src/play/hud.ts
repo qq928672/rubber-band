@@ -1,0 +1,98 @@
+import { BAL, ITEMS, ITEM_INFO } from '../../../shared/config';
+import type { GameEvent } from '../../../shared/sim';
+import { living, type Frame, type Session } from '../net/session';
+import { clockText, h } from '../ui';
+import { ITEM_COLOR, TEAM_CSS, css } from '../view/palette';
+
+const LOOP = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 13c-3 6 1 13 8 16s17 3 18-4-6-10-13-14S11 7 8 13Z" fill="none" stroke="currentColor" stroke-width="3.6"/></svg>';
+const DASH = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 14h12M4 21h10M9 28h9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="m22 10 11 10-11 10" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+export class Hud {
+  readonly root: HTMLElement; readonly base: HTMLElement; readonly knob: HTMLElement; readonly fire: HTMLElement; readonly fire2: HTMLElement; readonly dodge: HTMLElement; readonly menu: HTMLElement;
+  private time = h('div', { className: 'time' }); private rank = h('div', { className: 'rank' }); private feed = h('div', { className: 'feed' }); private hpN = h('b'); private hpF = h('i'); private ping = h('span', { className: 'ping' }); private ring: SVGCircleElement; private cross: HTMLElement; private mark = h('div', { className: 'mark' }); private hurt = h('div', { className: 'hurt' }); private dirs = h('div', { className: 'dirs' }); private big = h('div', { className: 'big' }); private down = h('div', { className: 'down' }); private hpWrap: HTMLElement; private net = h('div', { className: 'net' });
+  private rows: { e: HTMLElement; s: HTMLElement; n: HTMLElement }[] = []; private key = ''; private lastT = ''; private lastHp = -1; private lastFull = false; private killer = -1; private bigT = 0; private foe = h('div', { className: 'foe' }, h('i')); private surv = true;
+  /** 出局後的操作(單人模式可直接重來) */
+  readonly after = h('div', { className: 'after' }); readonly watch = h('div', { className: 'watch' });
+
+  private toast = h('div', { className: 'airmsg' }); private toastT = 0; private fxs = h('div', { className: 'fxs' }); private chips: { e: HTMLElement; n: HTMLElement; b: HTMLElement; on: boolean; k: string }[] = []; private marks = h('div', { className: 'drops' }); private pins: { e: HTMLElement; a: HTMLElement; n: HTMLElement; d: HTMLElement; id: number }[] = [];
+
+  constructor() {
+    for (let i = 0; i < 5; i++) { const n = h('span'), b = h('i'), e = h('div', { hidden: true }, n, h('u', null, b)); this.fxs.append(e); this.chips.push({ e, n, b, on: false, k: '' }); }
+    for (let i = 0; i < 2; i++) { const a = h('i'), n = h('span'), d = h('b'), e = h('div', { hidden: true }, a, n, d); this.marks.append(e); this.pins.push({ e, a, n, d, id: -1 }); }
+    this.cross = h('div', { className: 'cross', html: '<svg viewBox="-40 -40 80 80"><circle r="25" class="track"/><circle r="25" class="ring" pathLength="100" transform="rotate(-90)"/><path d="M-10 0h-6M10 0h6M0-10v-6M0 10v6"/><circle r="1.5" class="dot"/></svg>' });
+    this.ring = this.cross.querySelector('.ring')!; this.knob = h('i'); this.base = h('div', { className: 'stick' }, this.knob);
+    this.fire = h('div', { className: 'btn fire', html: `<u></u>${LOOP}` }); this.fire2 = h('div', { className: 'btn fire2', html: `<u></u>${LOOP}` }); this.dodge = h('div', { className: 'btn dodge', html: `<u></u>${DASH}` }); this.menu = h('button', { className: 'pause', ariaLabel: '暫停選單', html: '<i></i><i></i>' });
+    this.hpWrap = h('div', { className: 'hp' }, this.hpN, h('div', null, this.hpF));
+    this.root = h('div', { className: 'hud', hidden: true }, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, h('div', { className: 'tr' }, this.ping, this.menu));
+  }
+  get killerId(): number { return this.killer; }
+  get touch(): HTMLElement { return this.root.querySelector('.touch')!; }
+
+  start(s: Session): void {
+    this.surv = s.rules === 'survival'; this.after.textContent = ''; this.watch.textContent = ''; this.down.dataset.x = '';
+    this.rank.textContent = ''; this.feed.textContent = ''; this.big.textContent = ''; this.key = ''; this.lastT = ''; this.lastHp = -1; this.killer = -1; this.root.classList.remove('bell');
+    this.rows = s.names.map((n, i) => { const sc = h('b', null, '0'), nm = h('span', null, n), e = h('div', { className: i === s.me ? 'me' : '' }, h('i'), nm, sc); e.style.setProperty('--c', TEAM_CSS[i]); this.rank.append(e); return { e, s: sc, n: nm }; });
+    this.root.style.setProperty('--me', TEAM_CSS[s.me] ?? '#fff');
+  }
+  update(dt: number, f: Frame, s: Session, onTarget: number, ping: number | null, fps: number | null): void {
+    const me = f.players[s.me], left = living(f), t = this.surv ? String(left.length) : clockText(f.time); if (t !== this.lastT) { this.lastT = t; this.time.textContent = ''; if (this.surv) this.time.append(h('small', null, '剩'), t, h('small', null, '人')); else this.time.textContent = t; }
+    const key = f.players.map((p) => `${p.score},${p.damage},${p.connected},${p.alive}`).join('|');
+    if (key !== this.key) {
+      this.key = key; const gone = (p: { alive: boolean; respawn: number }) => this.surv && !p.alive && p.respawn <= 0, o = [...f.players].sort((a, b) => Number(gone(a)) - Number(gone(b)) || b.score - a.score || b.damage - a.damage || a.id - b.id);
+      o.forEach((p, i) => { const r = this.rows[p.id]; r.e.style.translate = `0 ${(i - p.id) * 100}%`; r.s.textContent = String(p.score); r.e.classList.toggle('off', !p.connected); r.e.classList.toggle('out', gone(p)); });
+    }
+    this.effects(s); if (this.toastT > 0 && (this.toastT -= dt) <= 0) this.toast.classList.remove('on');
+    if (me.hp !== this.lastHp) { this.lastHp = me.hp; this.hpN.textContent = String(me.hp); this.hpF.style.scale = `${me.hp / BAL.maxHp} 1`; this.hpWrap.classList.toggle('low', me.hp <= 30 && me.alive); }
+    const c = me.alive && s.self.charging ? s.self.charge : 0; this.ring.style.strokeDashoffset = String(100 - c * 100); this.cross.classList.toggle('charging', c > 0 || s.self.charging); this.cross.classList.toggle('aim', onTarget >= 0); this.cross.style.opacity = me.alive && !me.falling ? '' : '0';
+    this.fire.style.setProperty('--v', String(c)); this.fire2.style.setProperty('--v', String(c)); const full = c >= 1; if (full !== this.lastFull) { this.lastFull = full; this.cross.classList.toggle('full', full); this.fire.classList.toggle('full', full); }
+    this.dodge.style.setProperty('--v', String(1 - s.self.dodgeCd / BAL.dodgeCooldown)); this.dodge.classList.toggle('ready', s.self.dodgeCd <= 0);
+    const dead = !me.alive && f.phase !== 'over'; this.down.classList.toggle('on', dead);
+    if (dead) this.downText(me.respawn, f);
+    // 最後對決:指出對手方位,避免兩人找不到彼此
+    const op = this.surv && me.alive && left.length === 2 ? left.find((p) => p.id !== s.me && !p.ghost) : undefined; this.foe.classList.toggle('on', !!op && f.phase !== 'countdown');
+    if (op) { const a = Math.atan2(-(op.x - me.x), -(op.z - me.z)) - me.yaw; this.foe.style.rotate = `${-a * 57.2958}deg`; this.foe.style.setProperty('--c', TEAM_CSS[op.id]); }
+    this.ping.textContent = [fps !== null ? `${fps} FPS` : '', ping !== null ? `${Math.round(ping)} ms` : ''].filter(Boolean).join('  '); this.ping.classList.toggle('bad', (ping ?? 0) > 160);
+    if (this.bigT > 0 && (this.bigT -= dt) <= 0) this.big.textContent = '';
+  }
+  private downText(respawn: number, f: Frame): void { const k = f.players[this.killer], a = this.surv ? `第 ${living(f).length + 1} 名` : String(Math.max(1, Math.ceil(respawn))); const x = `${this.killer}|${a}`; if (this.down.dataset.x === x) return; this.down.dataset.x = x; this.down.textContent = ''; const n = h('b', { className: this.surv ? 'txt' : '' }, a); this.down.append(n); if (k) { const s = h('span', null, k.name); s.style.color = TEAM_CSS[k.id]; this.down.append(h('p', null, '被 ', s, ' 擊倒')); } }
+  /** 自己身上的道具效果與剩餘時間 */
+  private effects(s: Session): void {
+    const x = s.self, ammo = x.ammo === 1 ? 'triple' : x.ammo === 2 ? 'giant' : 'bouncy', max = x.ammo === 1 ? ITEMS.tripleShots : x.ammo === 2 ? ITEMS.giantShots : ITEMS.bouncyShots;
+    const l: [string, number, string][] = [['shield', x.shield / ITEMS.shieldSeconds, '無敵'], ['fast', x.fast / ITEMS.fastSeconds, '加速'], ['stuck', x.slow / ITEMS.slowSeconds, '變慢'], ['ghost', x.ghost / ITEMS.ghostSeconds, '隱形'], [ammo, x.ammoN / max, `${ITEM_INFO[ammo as 'triple'].name} ${x.ammoN}`]];
+    l.forEach(([k, v, t], i) => { const c = this.chips[i], on = v > 0; if (on !== c.on) { c.on = on; c.e.hidden = !on; } if (!on) return; if (c.k !== t) { c.k = t; c.n.textContent = t; c.e.style.setProperty('--c', css(ITEM_COLOR[k])); } c.b.style.scale = `${Math.min(1, v)} 1`; });
+    this.root.classList.toggle('shielded', x.shield > 0); this.root.classList.toggle('stuck', x.slow > 0); this.root.classList.toggle('ghosted', x.ghost > 0);
+  }
+  /** 空投方向標記:畫面內貼著落點,畫面外貼在邊緣並指向它 */
+  drops(l: { id: number; k: string; x: number; y: number; edge: boolean; rot: number; dist: number; air: boolean }[]): void {
+    this.pins.forEach((p, i) => {
+      const d = l[i]; if (p.e.hidden !== !d) p.e.hidden = !d; if (!d) { p.id = -1; return; }
+      if (p.id !== d.id) { p.id = d.id; p.n.textContent = ITEM_INFO[d.k as 'fast'].name; p.e.style.setProperty('--c', css(ITEM_COLOR[d.k])); }
+      p.e.style.transform = `translate(${d.x.toFixed(1)}px,${d.y.toFixed(1)}px)`; p.a.style.rotate = `${d.edge ? d.rot : 180}deg`; p.e.classList.toggle('air', d.air); const t = String(Math.round(d.dist)); if (p.d.textContent !== t) p.d.textContent = t;
+    });
+  }
+  tell(t: string, color: string): void { this.toast.textContent = t; this.toast.style.setProperty('--c', color); this.toast.classList.add('on'); this.toastT = 2.4; }
+  say(t: string, cls = '', dur = 1, sub = ''): void { this.big.className = `big ${cls}`; this.big.textContent = ''; this.big.append(h('b', null, t)); if (sub) this.big.append(h('small', null, sub)); this.bigT = dur; }
+  setNet(t: string): void { this.net.textContent = t; this.net.classList.toggle('on', !!t); }
+
+  onEvent(e: GameEvent, f: Frame, meId: number, yaw: number): void {
+    if (e.e === 'hit' && e.f === meId) { this.mark.className = 'mark'; void this.mark.offsetWidth; this.mark.className = `mark on${e.hp <= 0 ? ' ko' : e.c > 0.9 ? ' heavy' : ''}`; const d = h('span', { className: 'dmg' }, String(e.d)); d.style.left = `${54 + Math.random() * 3}%`; this.root.append(d); setTimeout(() => d.remove(), 650); }
+    if (e.e === 'hit' && e.t === meId) {
+      const a = Math.atan2(-e.k[0], -e.k[1]), rel = Math.atan2(Math.sin(a - Math.atan2(-Math.sin(yaw), -Math.cos(yaw))), Math.cos(a - Math.atan2(-Math.sin(yaw), -Math.cos(yaw)))), d = h('i'); d.style.rotate = `${(-rel * 180) / Math.PI}deg`; this.dirs.append(d); setTimeout(() => d.remove(), 900);
+      this.hurt.className = 'hurt'; void this.hurt.offsetWidth; this.hurt.className = 'hurt on';
+    }
+    if (e.e === 'drop') this.tell(`空投  ${ITEM_INFO[e.k].name}`, css(ITEM_COLOR[e.k]));
+    if (e.e === 'take') {
+      const who = f.players[e.v]?.name ?? '', me = f.players[meId];
+      if (e.v === meId) this.say(ITEM_INFO[e.g].name, 'item', 1.5, e.g === 'swap' && e.o >= 0 ? `和 ${f.players[e.o].name} 互換位置` : ITEM_INFO[e.g].tip);
+      else if (me?.alive && e.g === 'glue' && !me.shield) this.say('被黏住了', 'item', 1.3, `${who} 用了強力膠`);
+      else if (e.o === meId) this.say('換座位', 'item', 1.3, `${who} 和你互換位置`);
+      else this.tell(`${who} 拿到 ${ITEM_INFO[e.g].name}`, TEAM_CSS[e.v]);
+    }
+    if (e.e === 'ko') {
+      if (e.v === meId) this.killer = e.k; const nm = (i: number) => { const s = h('span', null, f.players[i]?.name ?? ''); s.style.color = TEAM_CSS[i]; return s; };
+      const r = h('div', { className: e.k === meId || e.v === meId ? 'mine' : '' }, e.k >= 0 ? nm(e.k) : '', h('em', { html: LOOP }), nm(e.v)); this.feed.prepend(r); while (this.feed.children.length > 3) this.feed.lastChild!.remove(); setTimeout(() => r.remove(), 4200);
+      if (e.k === meId && e.pts) this.say(this.surv ? '擊倒' : `+${e.pts}`, 'pts', 0.9);
+    }
+    if (e.e === 'phase' && e.s === 'bell') { this.root.classList.add('bell'); this.say(this.surv ? '最後對決' : '下課鐘響  得分加倍', 'bellmsg', 2); }
+  }
+}

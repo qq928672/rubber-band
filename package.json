@@ -1,0 +1,39 @@
+{
+  "name": "rubber-fight",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p server/tsconfig.json && tsc --noEmit -p server/node/tsconfig.json",
+    "build": "npm run typecheck && vite build",
+    "server": "wrangler dev --port 8787",
+    "lan": "vite build && node scripts/lan.mjs",
+    "test": "vitest run",
+    "test:net": "node scripts/net-test.mjs",
+    "test:e2e": "node scripts/e2e.mjs",
+    "deploy": "npm run build && wrangler deploy",
+    "build:node": "vite build && vite build -c vite.server.config.ts",
+    "start": "node dist-server/server.js"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "qrcode-generator": "^2.0.4",
+    "three": "^0.188.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261227.1",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "@types/ws": "^8.18.2",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "engines": {
+    "node": ">=22 <27"
+  }
+}

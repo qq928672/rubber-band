@@ -21,7 +21,14 @@ const ui = document.getElementById('ui')!, canvas = document.getElementById('vie
 const stage = new Stage(canvas, pickQuality()); stage.sfx = sfx;
 const hud = new Hud(), screen = h('div', { className: 'screen' });
 const input = new Input(hud.touch, hud.base, hud.knob, hud.fire, hud.dodge, hud.fire2);
-ui.append(hud.root, screen, h('div', { className: 'rotate' }, h('i'), h('p', null, '把手機橫過來')));
+ui.append(hud.root, screen, turnHint());
+
+/** 固定橫向遊玩:手機直拿時全程蓋住畫面,並說明轉不動時怎麼辦(CSS 控制顯示) */
+function turnHint(): HTMLElement {
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua), canLock = 'lock' in (window.screen.orientation ?? {}) && !!document.documentElement.requestFullscreen;
+  const tip = /\bLine\//.test(ua) ? `LINE 裡轉不動時\n請改用 ${ios ? 'Safari' : 'Chrome'} 開啟` : ios ? '沒有跟著轉?\n從右上角往下滑,關閉「直向鎖定」' : '沒有跟著轉?\n從上方往下滑,打開「自動旋轉」';
+  return h('div', { className: 'rotate', role: 'alert' }, h('i'), h('b', null, '把手機橫過來玩'), h('p', null, tip), canLock ? h('button', { className: 'go', onclick: () => goFull() }, '切換成橫向') : '');
+}
 
 let session: Session | null = null, demo: LocalSession | null = null, room: RoomClient | null = null, state: RoomState | null = null, you = -1;
 let playing = false, paused = false, ended = false, soloResult = false;
@@ -211,10 +218,11 @@ function loop(now: number): void {
 /** 進入全螢幕並鎖定橫向;iPhone Safari 不支援,改由「加入主畫面」取得全螢幕。 */
 function goFull(): void {
   if (!isTouch) return; const d = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
-  if (!document.fullscreenElement) { if (d.requestFullscreen) void d.requestFullscreen({ navigationUI: 'hide' }).then(() => (screen_ as { lock?: (o: string) => Promise<void> }).lock?.('landscape').catch(() => undefined)).catch(() => undefined); else d.webkitRequestFullscreen?.(); }
+  const lock = () => (screen_ as { lock?: (o: string) => Promise<void> }).lock?.('landscape').catch(() => undefined);
+  if (document.fullscreenElement) void lock(); else if (d.requestFullscreen) void d.requestFullscreen({ navigationUI: 'hide' }).then(lock).catch(() => undefined); else d.webkitRequestFullscreen?.();
 }
 const screen_ = window.screen.orientation ?? {};
-addEventListener('resize', () => stage.resize()); addEventListener('orientationchange', () => setTimeout(() => stage.resize(), 200));
+addEventListener('resize', () => stage.resize()); matchMedia('(orientation:portrait)').addEventListener('change', (e) => { input.reset(); if (e.matches && isTouch && playing && !room && !paused) pauseMenu(); }); addEventListener('orientationchange', () => setTimeout(() => stage.resize(), 200));
 document.addEventListener('visibilitychange', () => { if (document.hidden) { sfx.suspend(); if (playing && !room && !paused) pauseMenu(); } else { sfx.unlock(); last = performance.now(); } });
 document.addEventListener('gesturestart', (e) => e.preventDefault()); addEventListener('pointerdown', () => sfx.unlock(), { capture: true });
 sfx.volume = settings.sfx; sfx.musicVolume = settings.music;

@@ -18,13 +18,19 @@ import { Recorder, Replay } from './replay';
 const q = new URLSearchParams(location.search), qual = q.get('quality');
 const ui = document.getElementById('ui')!, stage = new Stage(document.getElementById('view') as HTMLCanvasElement, (qual === 'low' || qual === 'mid' ? qual : 'high') as Quality); stage.sfx = sfx; stage.seeGhost = true;
 const over = new Overlay(), screen = h('div', { className: 'c-screen' }), help = h('div', { className: 'c-keys', hidden: true }), sound = h('button', { className: 'c-sound', onclick: () => { sfx.unlock(); sfx.startMusic(); sound.hidden = true; } }, '開啟聲音');
-ui.append(over.root, screen, help, sound, h('div', { className: 'c-net' }));
+const exit = h('button', { className: 'c-exit', hidden: true, onclick: () => leave() }, '離開房間');
+ui.append(over.root, screen, help, sound, exit, h('div', { className: 'c-net' }));
 let session: NetSession | null = null, demo: LocalSession | null = null, room: RoomClient | null = null, state: RoomState | null = null, dir: Director | null = null, replay: Replay | null = null, queue: Replay[] = [], live = false, hideUi = false, resultAt = 0; const rec = new Recorder();
 const show = (...k: Node[]) => { screen.textContent = ''; screen.append(...k); screen.hidden = false; };
 const net = (t: string) => { const n = ui.querySelector('.c-net')!; n.textContent = t; n.classList.toggle('on', !!t); };
 
 function attract(): void { if (demo) return; demo = new LocalSession('', 'normal', true); stage.setArena(demo.arena, 4); stage.hook(demo.bands); stage.hideId = -1; stage.tagThrough = false; dir = new Director(demo.arena); }
+/** 離開房間回到大螢幕首頁;只是停止轉播,不影響玩家對戰 */
+function leave(): void {
+  room?.close(); room = null; state = null; session = null; replay = null; queue = []; live = false; resultAt = 0; sfx.stopMusic(); document.body.style.cursor = ''; history.replaceState(null, '', '/spectate'); entry();
+}
 function entry(msg = ''): void {
+  exit.hidden = true;
   attract(); over.root.hidden = true; help.hidden = true; const i = h('input', { className: 'code', maxLength: 4, placeholder: 'ABCD', autocomplete: 'off', spellcheck: false, ariaLabel: '房間代碼', oninput: () => { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (i.value.length === 4) enter(i.value); } }) as HTMLInputElement;
   const mk = (m: Mode) => h('button', { className: 'go', onclick: () => { sfx.unlock(); void createRoom(m).then(enter).catch(() => entry('連不上伺服器,請稍後再試。')); } }, `開${MODE_INFO[m].label}房間`);
   show(h('section', { className: 'c-entry' }, h('div', { html: LOGO }), h('div', null, h('p', null, msg || '輸入房間代碼開始轉播'), i, h('p', null, '或由大螢幕開房,讓大家掃描加入'), h('div', { className: 'acts' }, mk('ffa'), mk('duel'))))); i.focus();
@@ -32,10 +38,10 @@ function entry(msg = ''): void {
 function lobby(): void {
   const r = state!; live = false; replay = null; queue = []; attract(); over.root.hidden = true; help.hidden = true; const box = h('div', { className: 'c-qr' }), url = h('p', { className: 'url' }), n = MODE_INFO[r.mode].humans; void shareOrigin().then((o) => { const u = `${o}/play?room=${r.code}`; box.innerHTML = qrSvg(u); url.textContent = `${o.replace(/^https?:\/\//, '')}/play`; });
   const all = r.seats.length > 0 && r.seats.every((s) => s.ready);
-  show(h('section', { className: 'c-lobby' }, h('div', null, box, h('div', { className: 'bigcode' }, r.code), url), h('div', null, h('div', { html: LOGO }), h('h2', null, MODE_INFO[r.mode].label), h('ol', { className: 'seats' }, ...Array.from({ length: n }, (_, i) => { const s = r.seats.find((x) => x.slot === i), e = h('li', { className: s ? (s.ready ? 'ok' : '') : 'empty' }, h('i'), h('span', null, s?.name ?? '掃描加入'), h('em', null, s ? (!s.connected ? '斷線' : s.ready ? '準備好了' : '') : '')); e.style.setProperty('--c', TEAM_CSS[i]); return e; })), h('p', { className: 'note' }, r.canStart ? '全員就緒,等房主開始' : all ? '等待更多玩家' : '加入後按「準備」'))));
+  show(h('section', { className: 'c-lobby' }, h('div', null, box, h('div', { className: 'bigcode' }, r.code), url), h('div', null, h('div', { html: LOGO }), h('h2', null, MODE_INFO[r.mode].label), h('ol', { className: 'seats' }, ...Array.from({ length: n }, (_, i) => { const s = r.seats.find((x) => x.slot === i), e = h('li', { className: s ? (s.ready ? 'ok' : '') : 'empty' }, h('i'), h('span', null, s?.name ?? '掃描加入'), h('em', null, s ? (!s.connected ? '斷線' : s.ready ? '準備好了' : '') : '')); e.style.setProperty('--c', TEAM_CSS[i]); return e; })), h('p', { className: 'note' }, r.canStart ? '全員就緒,等房主開始' : all ? '等待更多玩家' : r.mode === 'solo' ? (r.seats.length ? '在手機上按「開始」' : '用手機掃描加入') : '加入後按「準備」'))));
 }
 function enter(code: string): void {
-  room?.close(); history.replaceState(null, '', `/spectate?room=${code}`);
+  room?.close(); exit.hidden = false; history.replaceState(null, '', `/spectate?room=${code}`);
   room = new RoomClient(code, 'spectator', '', {
     welcome: (_y, r) => { state = r; if (r.status === 'lobby') lobby(); else if (r.status === 'result' && !session) finish(); }, room: (r) => { const was = state?.status; state = r; if (r.status === 'result' && was !== 'result') finish(); else if (r.status === 'lobby') lobby(); },
     start: (m, names, bots, rules) => { if (session && live && session.names.join() === names.join() && session.frame.phase !== 'over') return; begin(m, names, bots, rules); },
@@ -61,7 +67,7 @@ addEventListener('keydown', (e) => {
   keys(); help.hidden = hideUi; clearTimeout(helpT); helpT = window.setTimeout(() => (help.hidden = true), 4000);
 });
 let helpT = 0;
-let cursorT = 0; addEventListener('pointermove', () => { document.body.style.cursor = ''; clearTimeout(cursorT); cursorT = window.setTimeout(() => { if (live) document.body.style.cursor = 'none'; }, 2500); });
+let cursorT = 0; addEventListener('pointermove', () => { document.body.style.cursor = ''; exit.classList.add('near'); clearTimeout(cursorT); cursorT = window.setTimeout(() => { exit.classList.remove('near'); if (live) document.body.style.cursor = 'none'; }, 2500); });
 addEventListener('pointerdown', () => { sfx.unlock(); sound.hidden = true; }); addEventListener('resize', () => stage.resize());
 
 const lastShot = new Float64Array(4).fill(-9);

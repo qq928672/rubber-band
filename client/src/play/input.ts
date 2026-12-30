@@ -11,7 +11,7 @@ interface Touch { role: 'stick' | 'look' | 'fire' | 'dodge'; x: number; y: numbe
 /** 多點觸控 + 鍵鼠輸入。每根手指以 pointerId 各自追蹤,互不干擾。 */
 export class Input {
   yaw = 0; pitch = 0; enabled = false;
-  private t = new Map<number, Touch>(); private mx = 0; private mz = 0; private keys = new Set<string>(); private mouseFire = false; private fireMin = 0; private dodgeUntil = 0; private slow = 1;
+  private t = new Map<number, Touch>(); private mx = 0; private mz = 0; private keys = new Set<string>(); private mouseFire = false; private fireMin = 0; private dodgeUntil = 0; private slow = 1; private pend: { id: number; x: number; y: number } | null = null;
   readonly layer: HTMLElement; private knob: HTMLElement; private base: HTMLElement; private fire: HTMLElement; private fire2: HTMLElement; private dodge: HTMLElement;
   onLock: ((locked: boolean) => void) | null = null;
 
@@ -23,6 +23,9 @@ export class Input {
     for (const e of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) layer.addEventListener(e, this.up, o);
     // 阻擋捲動、縮放、長按選單與文字選取
     for (const e of ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'contextmenu', 'dblclick', 'selectstart']) layer.addEventListener(e, (x) => { if (x.cancelable) x.preventDefault(); }, o);
+    // 手指清單以系統回報的為準:漏掉放開訊號時,下一次碰觸就會清掉殘留的手指
+    for (const e of ['touchstart', 'touchend', 'touchcancel'] as const) addEventListener(e, this.sync, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.reset(); });
     addEventListener('keydown', (e) => { if (!this.enabled || e.target instanceof HTMLInputElement) return; this.keys.add(e.code); if (e.code === 'Space' || e.code === 'ShiftLeft') { if (!e.repeat) this.pressDodge(); e.preventDefault(); } });
     addEventListener('keyup', (e) => this.keys.delete(e.code)); addEventListener('blur', () => this.reset());
     document.addEventListener('mousemove', (e) => { if (document.pointerLockElement === layer && this.enabled) this.turn(e.movementX * 0.42, e.movementY * 0.42); });
@@ -32,7 +35,7 @@ export class Input {
   }
   private pressFire(mouse = false): void { this.fireMin = performance.now() + 36; if (mouse) this.mouseFire = true; }
   private pressDodge(): void { this.dodgeUntil = performance.now() + 60; }
-  reset(): void { this.t.clear(); this.keys.clear(); this.mouseFire = false; this.mx = this.mz = 0; this.fireMin = this.dodgeUntil = 0; this.showStick(false); this.fire.classList.remove('on'); }
+  reset(): void { this.t.clear(); this.pend = null; this.keys.clear(); this.mouseFire = false; this.mx = this.mz = 0; this.fireMin = this.dodgeUntil = 0; this.showStick(false); this.fire.classList.remove('on'); }
   private showStick(on: boolean): void { this.base.classList.toggle('on', on); if (!on) { this.base.style.translate = ''; this.knob.style.translate = ''; } }
 
   private down = (e: PointerEvent): void => {
@@ -44,10 +47,26 @@ export class Input {
     else if (this.dodge.contains(el)) { role = 'dodge'; this.pressDodge(); navigator.vibrate?.(8); }
     else role = e.clientX < innerWidth * 0.45 ? 'stick' : 'look';
     if (role === 'stick') {
-      if ([...this.t.values()].some((q) => q.role === 'stick')) return;
-      const r = this.base.getBoundingClientRect(), m = 64, x = Math.max(m, e.clientX), y = Math.min(innerHeight - m, e.clientY);
-      this.showStick(true); this.base.style.translate = `${x - r.left - r.width / 2}px ${y - r.top - r.height / 2}px`; this.t.set(e.pointerId, { role, x: e.clientX, y: e.clientY, ox: x, oy: y }); this.stick(e.clientX, e.clientY, x, y);
+      // 已有搖桿手指時先記著,由 sync 確認舊的那根是否真的還按著
+      if ([...this.t.values()].some((q) => q.role === 'stick')) { this.pend = { id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
+      this.grab(e.pointerId, e.clientX, e.clientY);
     } else this.t.set(e.pointerId, { role, x: e.clientX, y: e.clientY, ox: e.clientX, oy: e.clientY });
+  };
+  private grab(id: number, cx: number, cy: number): void {
+    const r = this.base.getBoundingClientRect(), m = 64, x = Math.max(m, cx), y = Math.min(innerHeight - m, cy);
+    this.showStick(true); this.base.style.translate = `${x - r.left - r.width / 2}px ${y - r.top - r.height / 2}px`; this.t.set(id, { role: 'stick', x: cx, y: cy, ox: x, oy: y }); this.stick(cx, cy, x, y);
+  }
+  private drop(id: number): void {
+    const q = this.t.get(id); if (!q) return; this.t.delete(id);
+    if (q.role === 'stick') { this.mx = this.mz = 0; this.showStick(false); } if (q.role === 'fire' && ![...this.t.values()].some((o) => o.role === 'fire')) this.fire.classList.remove('on');
+  }
+  /** 由新到舊,把記錄中的手指與螢幕上實際的觸點配對;配不到的就是漏掉放開訊號的殘留 */
+  private sync = (e: TouchEvent): void => {
+    const p = this.pend; this.pend = null; if (this.t.size + (p ? 1 : 0) <= e.touches.length) return; // 數量相符就不動
+    const live = [...e.touches], take = (x: number, y: number) => { let k = -1, d = 120; live.forEach((o, i) => { const l = Math.hypot(o.clientX - x, o.clientY - y); if (l < d) { d = l; k = i; } }); if (k < 0) return false; live.splice(k, 1); return true; };
+    const fresh = !!p && take(p.x, p.y);
+    for (const [id, q] of [...this.t].reverse()) if (!take(q.x, q.y)) this.drop(id);
+    if (p && fresh && ![...this.t.values()].some((q) => q.role === 'stick')) this.grab(p.id, p.x, p.y);
   };
   private move = (e: PointerEvent): void => {
     const q = this.t.get(e.pointerId); if (!q) return; e.preventDefault();
@@ -57,8 +76,7 @@ export class Input {
     q.x = e.clientX; q.y = e.clientY;
   };
   private up = (e: PointerEvent): void => {
-    const q = this.t.get(e.pointerId); if (!q) return; this.t.delete(e.pointerId);
-    if (q.role === 'stick') { this.mx = this.mz = 0; this.showStick(false); } if (q.role === 'fire') this.fire.classList.remove('on');
+    if (this.pend?.id === e.pointerId) this.pend = null; this.drop(e.pointerId);
   };
   private stick(x: number, y: number, ox: number, oy: number): void {
     const R = 46, dx = x - ox, dy = y - oy, l = Math.hypot(dx, dy), k = l > R ? R / l : 1; this.knob.style.translate = `${dx * k}px ${dy * k}px`;

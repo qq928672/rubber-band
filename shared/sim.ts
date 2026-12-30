@@ -149,6 +149,10 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
     out.fell = true;
     return out;
   }
+  // 雙人場地只用半張桌子:從高處越過圍欄時擋回場內,避免走到外面回不來
+  const w = BAL.playerRadius + 0.2;
+  if (arena.x1 < lx) p.x = Math.max(arena.x0 + w, Math.min(arena.x1 - w, p.x));
+  if (arena.z0 > -lz) p.z = Math.max(arena.z0 + w, p.z);
   // 垂直:階梯自動貼合,離開高台則自由落下
   const g = Math.max(0, groundAt(arena, p.x, p.z, p.y));
   if (p.vy === 0 && p.y - g <= BAL.stepUp + 0.02) p.y = g;

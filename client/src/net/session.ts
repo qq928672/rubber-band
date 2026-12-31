@@ -1,4 +1,4 @@
-import { BAL, BOMB, CAT, BOT_NAMES, DT, MODE_INFO, DEFAULT_RULES, type Ammo, type Difficulty, type Mode, type Rules } from '../../../shared/config';
+import { BAL, BOMB, CAT, BOT_NAMES, DT, MODE_INFO, DEFAULT_RULES, type Ammo, type Difficulty, type MapId, type Mode, type Rules } from '../../../shared/config';
 import type { BombView, CatView } from '../../../shared/bomb';
 import { buildArena, type Arena } from '../../../shared/arena';
 import { bandRadius, launchBand, shotSpread, stepBand, sweepPlayer, type Band, type Hit } from '../../../shared/physics';
@@ -89,10 +89,10 @@ export class LocalSession implements Session {
   readonly self = newSelf();
   private acc = 0; private seq = 0; private prev: PV[]; private cur: PV[];
 
-  constructor(name: string, difficulty: Difficulty, demo = false, rules: Rules = DEFAULT_RULES) {
+  constructor(name: string, difficulty: Difficulty, demo = false, rules: Rules = DEFAULT_RULES, map: MapId = 'desk') {
     this.mode = 'solo'; this.me = demo ? -1 : 0;
     const seats = demo ? BOT_NAMES.map((n) => ({ name: n, bot: true, difficulty: 'normal' as Difficulty })) : [{ name, bot: false }, ...BOT_NAMES.slice(0, 3).map((n) => ({ name: n, bot: true, difficulty }))];
-    this.game = new Game('solo', seats, Math.random, rules); this.rules = this.game.rules; this.arena = this.game.arena;
+    this.game = new Game('solo', seats, Math.random, rules, undefined, map); this.rules = this.game.rules; this.arena = this.game.arena;
     this.names = seats.map((s) => s.name); this.bots = seats.map((s) => s.bot); this.bands = new BandTracker(this.arena);
     this.cur = seats.map((_, i) => pvOf(this.game, i)); this.prev = this.cur; this.frame = this.mix(0, null);
   }
@@ -194,9 +194,9 @@ export class NetSession implements Session {
   /** 量測用:校正誤差(公尺) */
   stats = { corrections: 0, maxErr: 0, sumErr: 0, n: 0, snaps: 0 };
 
-  constructor(mode: Mode, names: string[], bots: boolean[], me: number, link: NetLink | null, extraDelay = 0, rules: Rules = DEFAULT_RULES) {
+  constructor(mode: Mode, names: string[], bots: boolean[], me: number, link: NetLink | null, extraDelay = 0, rules: Rules = DEFAULT_RULES, map: MapId = 'desk') {
     this.rules = rules;
-    this.mode = mode; this.arena = buildArena(mode); this.names = names; this.bots = bots; this.me = me; this.link = link; this.extraDelay = extraDelay; this.bands = new BandTracker(this.arena);
+    this.mode = mode; this.arena = buildArena(mode, map); this.names = names; this.bots = bots; this.me = me; this.link = link; this.extraDelay = extraDelay; this.bands = new BandTracker(this.arena);
     const players = this.arena.spawns.slice(0, names.length || MODE_INFO[mode].seats).map((s, id): PV => ({ id, name: names[id], bot: bots[id], alive: true, charging: false, dodging: false, inv: false, falling: false, connected: true, protect: false, x: s.x, y: 0, z: s.z, vx: 0, vz: 0, yaw: s.yaw, pitch: 0, charge: 0, hp: 100, score: 0, kos: 0, damage: 0, respawn: 0, shield: false, fast: false, slow: false, ghost: false, ammo: 0 }));
     this.frame = { tick: 0, phase: 'countdown', time: 0, countdown: BAL.countdownSeconds, players, items: [], bomb: rules === 'bomb' ? { jam: null, holder: -1, left: -1, boom: false, lives: players.map(() => BOMB.lives), immune: players.map(() => false) } : null, cat: rules === 'cat' ? { cats: players.map(() => false), round: 1, rounds: CAT.rounds[mode], stage: 'gap', left: 0 } : null };
     if (me >= 0) Object.assign(this.body, { x: this.arena.spawns[me].x, z: this.arena.spawns[me].z, yaw: this.arena.spawns[me].yaw });
@@ -215,7 +215,8 @@ export class NetSession implements Session {
     for (const c of this.pending) stepBody(b, c, this.arena, s.phase === 'bell' && this.rules === 'timed', frozen);
     if (this.hasBody) {
       const dx = old.x - b.x, dz = old.z - b.z, d = Math.hypot(dx, dz);
-      this.stats.n++; this.stats.sumErr += d; this.stats.maxErr = Math.max(this.stats.maxErr, d < 3 ? d : 0); if (d > 0.02) this.stats.corrections++;
+      // 換回合、換座位的瞬間移動不是預測誤差,不列入統計
+      if (d < 3) { this.stats.n++; this.stats.sumErr += d; this.stats.maxErr = Math.max(this.stats.maxErr, d); if (d > 0.02) this.stats.corrections++; }
       if (d < 3) { this.ex += dx; this.ez += dz; this.ey += old.y - b.y; } else { this.ex = this.ey = this.ez = 0; }
       this.prevX += b.x - old.x; this.prevY += b.y - old.y; this.prevZ += b.z - old.z;
     } else { this.prevX = b.x; this.prevY = b.y; this.prevZ = b.z; }

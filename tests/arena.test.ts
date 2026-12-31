@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BAL, DT, type Mode } from '../shared/config';
+import { BAL, DT, MAPS, type Mode } from '../shared/config';
 import { buildArena } from '../shared/arena';
 import { navFor } from '../shared/ai';
 import { bandDamage, launchBand, pushOut, stepBand, type Band } from '../shared/physics';
@@ -8,8 +8,8 @@ import { decodeInputs, decodeSnapshot, encodeInputs, encodeSnapshot, qAxis, qPit
 import { cmd, duel, faceOff, rng, shoot } from './util';
 
 describe('場地', () => {
-  for (const m of ['duel', 'ffa'] as Mode[]) it(`${m}:可走區域全部連通、出生點不卡牆`, () => {
-    const a = buildArena(m), n = navFor(a);
+  for (const map of MAPS) for (const m of ['duel', 'ffa'] as Mode[]) it(`${map} ${m}:可走區域全部連通、出生點不卡牆`, () => {
+    const a = buildArena(m, map), n = navFor(a);
     expect(n.isolated).toBeLessThanOrEqual(8);
     expect(n.perches.length).toBeGreaterThan(0);
     for (const p of n.perches) for (const s of a.spawns) expect(n.reachable({ x: s.x, y: 0, z: s.z }, p), `${s.x},${s.z} → 高台 ${p.x},${p.z}`).toBe(true);

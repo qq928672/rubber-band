@@ -35,7 +35,7 @@ export class ItemsView {
   /** 目前離落點的高度(方向標記用) */
   height(id: number): number { const v = this.views.find((q) => q.id === id); return v ? v.air * FALL_SPEED : 0; }
 
-  update(dt: number, f: Frame, time: number, hideId: number): void {
+  update(dt: number, f: Frame, time: number, hideId: number, cam?: { x: number; z: number }): void {
     for (const v of this.views) v.seen = false;
     for (const it of f.items) {
       let v = this.views.find((q) => q.id === it.id);
@@ -47,7 +47,7 @@ export class ItemsView {
       const up = v.air * FALL_SPEED, air = v.air > 0, sw = air ? Math.sin(v.t * 2.3) : 0;
       v.model.position.set(sw * 0.16, up + 0.62 + (air ? 0 : Math.sin(time * 2.6) * 0.07), 0); v.model.rotation.set(0, time * (air ? 0.5 : 1.5), sw * 0.14);
       v.fold = air ? 0 : Math.min(1, v.fold + dt * 2.6); v.chute.visible = v.fold < 1; v.chute.position.copy(v.model.position); v.chute.position.y += v.fold * -0.35; v.chute.rotation.z = sw * 0.14 + v.fold * 1.1; v.chute.scale.set(1 - v.fold * 0.4, 1 - v.fold * 0.85, 1 - v.fold * 0.4);
-      const p = 0.5 + 0.5 * Math.sin(time * (air ? 9 : 3)); v.beam.material.opacity = air ? 0.36 + p * 0.16 : 0.2 + p * 0.05; v.halo.material.opacity = air ? 0.4 + p * 0.4 : 0.5; v.halo.scale.setScalar(air ? 0.75 + p * 0.3 : 0.85);
+      const p = 0.5 + 0.5 * Math.sin(time * (air ? 9 : 3)); v.beam.material.opacity = (air ? 0.36 + p * 0.16 : 0.2 + p * 0.05) * (cam ? Math.max(0, Math.min(1, (Math.hypot(v.root.position.x - cam.x, v.root.position.z - cam.z) - 1.2) / 3)) : 1); v.halo.material.opacity = air ? 0.4 + p * 0.4 : 0.5; v.halo.scale.setScalar(air ? 0.75 + p * 0.3 : 0.85);
     }
     for (const v of this.views) if (!v.seen && v.id >= 0) { v.id = -1; v.root.visible = false; }
     for (const p of f.players) {

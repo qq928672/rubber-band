@@ -1,4 +1,4 @@
-import { BOMB, ITEM_INFO, MODE_INFO, type Mode, type Rules } from '../../../shared/config';
+import { BATH, BOMB, ITEM_INFO, MODE_INFO, type Mode, type Rules } from '../../../shared/config';
 import type { GameEvent, ResultRow } from '../../../shared/sim';
 import { living, type Frame } from '../net/session';
 import { clockText, h } from '../ui';
@@ -47,7 +47,7 @@ export class Overlay {
   onEvent(e: GameEvent): void {
     if (e.e === 'ko') {
       const nm = (i: number) => { const s = h('span', null, this.names[i] ?? ''); s.style.color = TEAM_CSS[i]; return s; }, r = h('div', null, e.k >= 0 ? nm(e.k) : '', h('em', { html: LOOP }), nm(e.v)); this.feed.prepend(r); while (this.feed.children.length > 4) this.feed.lastChild!.remove(); setTimeout(() => r.remove(), 7000);
-      if (e.k >= 0) { if (e.st >= 3) this.highlight(`${e.st} 連擊倒`, e.k); else if (e.fall) this.highlight('把對手推下桌', e.k); else if (e.b) this.highlight('反彈擊倒', e.k); }
+      if (e.k >= 0) { if (e.st >= 3) this.highlight(`${e.st} 連擊倒`, e.k); else if (e.fall) this.highlight(e.p[1] > BATH.sinkOut - 2 ? '把對手打進水槽' : '把對手推下桌', e.k); else if (e.b) this.highlight('反彈擊倒', e.k); }
     }
     if (e.e === 'pass' || e.e === 'boom') {
       const nm = (i: number) => { const s = h('span', null, this.names[i] ?? ''); s.style.color = TEAM_CSS[i]; return s; }, r = h('div', null, e.e === 'pass' ? nm(e.f) : '', h('em', { html: e.e === 'pass' ? PALM : BOMB_ICON }), nm(e.v)); this.feed.prepend(r); while (this.feed.children.length > 4) this.feed.lastChild!.remove(); setTimeout(() => r.remove(), 6000);

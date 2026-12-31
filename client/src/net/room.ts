@@ -1,4 +1,4 @@
-import type { Mode, Pick, Rules } from '../../../shared/config';
+import type { MapId, MapPick, Mode, Pick, Rules } from '../../../shared/config';
 import { decodeSnapshot, type ClientMsg, type RoomState, type ServerMsg, type Snapshot } from '../../../shared/protocol';
 import type { GameEvent } from '../../../shared/sim';
 
@@ -6,8 +6,8 @@ import type { GameEvent } from '../../../shared/sim';
 const API = (import.meta.env.VITE_API_ORIGIN as string | undefined)?.replace(/\/$/, '') ?? '';
 const wsOrigin = () => (API || location.origin).replace(/^http/, 'ws');
 
-export async function createRoom(mode: Mode, pick: Pick = 'survival'): Promise<string> {
-  const r = await fetch(`${API}/api/rooms`, { method: 'POST', body: JSON.stringify({ mode, pick }) });
+export async function createRoom(mode: Mode, pick: Pick = 'survival', map: MapPick = 'desk'): Promise<string> {
+  const r = await fetch(`${API}/api/rooms`, { method: 'POST', body: JSON.stringify({ mode, pick, map }) });
   if (!r.ok) throw new Error('建立房間失敗');
   return ((await r.json()) as { code: string }).code;
 }
@@ -24,7 +24,7 @@ export function shareOrigin(): Promise<string> {
 
 export type LinkState = 'connecting' | 'open' | 'retry' | 'closed';
 export interface RoomHooks {
-  welcome(you: number, room: RoomState): void; room(r: RoomState): void; start(mode: Mode, names: string[], bots: boolean[], rules: Rules): void;
+  welcome(you: number, room: RoomState): void; room(r: RoomState): void; start(mode: Mode, names: string[], bots: boolean[], rules: Rules, map: MapId): void;
   snap(s: Snapshot): void; events(k: number, ev: GameEvent[]): void; error(code: string, msg: string): void; link(s: LinkState): void;
 }
 const store = { get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* 無痕模式 */ } } };
@@ -62,7 +62,7 @@ export class RoomClient {
       switch (m.t) {
         case 'welcome': this.tries = 0; if (m.token) store.set(this.key(), m.token); this.h.link('open'); this.h.welcome(m.you, m.room); break;
         case 'room': this.h.room(m.room); break;
-        case 'start': this.h.start(m.mode, m.names, m.bots, m.rules); break;
+        case 'start': this.h.start(m.mode, m.names, m.bots, m.rules, m.map); break;
         case 'ev': this.h.events(m.k, m.ev); break;
         case 'pong': this.ping = this.ping ? this.ping * 0.7 + (performance.now() - m.c) * 0.3 : performance.now() - m.c; break;
         case 'err': this.close(); this.h.error(m.code, m.msg); break;

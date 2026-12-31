@@ -1,4 +1,4 @@
-import { CORS, ROOM_PATH, newCode, parseMode, parsePick } from './api';
+import { CORS, ROOM_PATH, newCode, parseMap, parseMode, parsePick } from './api';
 import type { Room } from './room';
 export { Room } from './room';
 
@@ -26,7 +26,7 @@ export default {
       if (!mode) return json({ error: 'bad mode' }, 400);
       for (let i = 0; i < 6; i++) {
         const code = newCode();
-        if (await env.ROOM.getByName(code).init(code, mode, parsePick(b))) return json({ code });
+        if (await env.ROOM.getByName(code).init(code, mode, parsePick(b), parseMap(b))) return json({ code });
       }
       return json({ error: 'busy' }, 503);
     }

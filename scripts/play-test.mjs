@@ -1,6 +1,6 @@
 /**
  * 長時間對戰實測:多個隔離的手機環境(+大螢幕)經過「模擬手機網路」的代理連到伺服器,走真正的介面、預測與插值。
- * node scripts/play-test.mjs <duel|ffa> <survival|bomb|cat> [tv] [秒數];BASE 指定伺服器,LAG=單程延遲ms、JIT=抖動ms。
+ * node scripts/play-test.mjs <duel|ffa> <survival|bomb|cat> [tv] [秒數];BASE 指定伺服器,MAP=課桌|浴室|輪流 指定地圖,LAG=單程延遲ms、JIT=抖動ms。
  * 驗證:同一個 tick 的持有者/生命/血量在所有裝置一致、斷線後回到同一場、結算一致;量測 FPS、Ping、抖動、校正誤差、遠端人物位移平滑度。
  */
 import net from 'node:net'; import { mkdirSync } from 'node:fs';
@@ -19,9 +19,10 @@ const watch = (p, tv) => p.evaluate((tv) => { const R = tv ? __cast : __rf; wind
   const up = R.session.update.bind(R.session), id = R.session.me; R.session.update = (dt, look) => { const ev = up(dt, look); for (const e of ev) { if (e.e === 'slap' && e.v === id) M.slap++; if ((e.e === 'pass' || e.e === 'turn') && e.f === id) M.hit++; } return ev; }; }, tv);
 try {
   const host = await phone(b, `${BASE}/play`, { dpr: 1 }); await sleep(900); await click(host, mode === 'duel' ? '雙人對戰' : '四人混戰'); await click(host, '開房間'); await until(host, () => __rf.state?.code, '建房'); const code = await host.evaluate(() => __rf.state.code);
-  if (OLD) await host.evaluate((r) => __rf.room.send({ t: 'opts', rules: r }), pick); else await click(host, { survival: '一般', bomb: '炸彈', cat: '貓咪', random: '隨機', each: '各玩一遍' }[pick]); await until(host, OLD ? (p) => __rf.state.rules === p : (p) => __rf.state.pick === p, '切換玩法', 5000, pick);
+  if (OLD) await host.evaluate((r) => __rf.room.send({ t: 'opts', rules: r }), pick); else await click(host, { survival: '一般', bomb: '炸彈', cat: '貓咪', random: '隨機', each: '各玩一遍' }[pick]); await until(host, OLD ? (p) => __rf.state.rules === p : (p) => __rf.state.pick === p, '切換玩法', 5000, pick); if (process.env.MAP) await click(host, process.env.MAP);
   const rest = await Promise.all(Array.from({ length: N - 1 }, async () => { const p = await phone(b, `${BASE}/play?room=${code}`, { dpr: 1 }); await until(p, () => [...document.querySelectorAll('button')].some((x) => x.textContent === '加入'), '加入頁'); await click(p, '加入'); await until(p, () => __rf.state?.code, '加入'); return p; })), ps = [host, ...rest], tv = TV ? await phone(b, `${BASE}/spectate?room=${code}`, { w: 1280, h: 720, dpr: 1, touch: false }) : null, all = tv ? [...ps, tv] : ps;
   for (const p of ps) await click(p, '準備'); await until(host, () => __rf.state.canStart, '準備'); await sleep(200); await host.screenshot({ path: `${OUT}/p-lobby.png` }); await click(host, '開始'); for (const p of ps) await until(p, () => __rf.playing && __rf.session, '進場'); if (tv) await until(tv, () => __cast.session, '轉播');
+  const maps = await Promise.all([...ps, ...(tv ? [tv] : [])].map((p) => p.evaluate(() => (window.__rf ?? window.__cast).session.arena.map))), want = { 課桌: 'desk', 浴室: 'bath' }[process.env.MAP]; ok(maps.every((m) => m === (want ?? maps[0])), `所有裝置同一張地圖(${maps[0]})`);
   console.log(`${mode} ${pick}${tv ? ' + 大螢幕' : ''},模擬單程 ${LAG}~${LAG + JIT} ms`); for (const [i, p] of ps.entries()) { await pilot(p, i * 1.7); await watch(p, false); } if (tv) await watch(tv, true); await sleep(3500); for (const p of all) await p.evaluate(() => { (window.__rf ?? __cast).times.length = 0; });
   const T = Date.now(); let cut = 0, shots = 0, over = false;
   while (Date.now() - T < SEC * 1000) {

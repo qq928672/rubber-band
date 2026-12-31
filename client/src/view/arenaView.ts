@@ -3,9 +3,10 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Arena, Collider } from '../../../shared/arena';
 import * as T from './textures';
+import { bathView } from './bathView';
 import type { Quality } from './palette';
 
-type MatOpt = { color?: number; map?: THREE.Texture; rough?: number; metal?: number; opacity?: number; side?: THREE.Side; emissive?: number };
+export type MatOpt = { color?: number; map?: THREE.Texture; rough?: number; metal?: number; opacity?: number; side?: THREE.Side; emissive?: number };
 
 /** 依碰撞體資料生成文具模型:看得到的形狀就是會擋子彈的形狀。 */
 export function buildArenaView(arena: Arena, q: Quality): THREE.Group {
@@ -19,6 +20,8 @@ export function buildArenaView(arena: Arena, q: Quality): THREE.Group {
   const add = (g: THREE.BufferGeometry, m: THREE.Material | THREE.Material[], p: THREE.Object3D, x = 0, y = 0, z = 0, cast = true): THREE.Mesh => {
     const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = cast; o.receiveShadow = true; p.add(o); return o;
   };
+
+  if (arena.map === 'bath') { bathView(root, arena, mat, add); batch(root); root.traverse((o) => { o.matrixAutoUpdate = false; o.updateMatrix(); }); return root; }
 
   // ---- 課桌 ----
   const dx = arena.deskX, dz = arena.deskZ;

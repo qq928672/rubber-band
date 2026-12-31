@@ -3,8 +3,20 @@ import type { Arena, Collider } from './arena';
 
 export interface Hit { t: number; nx: number; ny: number; nz: number; col: Collider | null }
 
-/** 圓柱玩家對場景的推出處理,直接修改 p。 */
-export function pushOut(p: { x: number; z: number }, r: number, arena: Arena, y = 0): void {
+/** 是否在水槽範圍內;m > 0 為外擴的邊距 */
+export function inSink(arena: Arena, x: number, z: number, m = 0): boolean {
+  const s = arena.sink; return !!s && ((x - s.x) / (s.rx + m)) ** 2 + ((z - s.z) / (s.rz + m)) ** 2 < 1;
+}
+const RIM = 0.25;
+/** 走路時水槽邊緣像一道看不見的矮牆 */
+function pushRim(p: { x: number; z: number }, arena: Arena): void {
+  const s = arena.sink!, dx = p.x - s.x, dz = p.z - s.z, q = Math.sqrt((dx / (s.rx + RIM)) ** 2 + (dz / (s.rz + RIM)) ** 2);
+  if (q >= 1) return; if (q < 1e-4) { p.z = s.z + s.rz + RIM; return; } p.x = s.x + dx / q; p.z = s.z + dz / q;
+}
+
+/** 圓柱玩家對場景的推出處理,直接修改 p。rim = false 時不擋水槽(被重擊時才會掉進去)。 */
+export function pushOut(p: { x: number; z: number }, r: number, arena: Arena, y = 0, rim = true): void {
+  if (rim && arena.sink && y < 0.5) pushRim(p, arena);
   for (let iter = 0; iter < 2; iter++) {
     let moved = false;
     for (const c of arena.colliders) {
@@ -97,8 +109,10 @@ function sweepCollider(c: Collider, x: number, y: number, z: number, dx: number,
 }
 
 export function overDesk(arena: Arena, x: number, z: number): boolean {
-  return Math.abs(x) <= arena.deskX && Math.abs(z) <= arena.deskZ;
+  return Math.abs(x) <= arena.deskX && Math.abs(z) <= arena.deskZ && !inSink(arena, x, z);
 }
+/** 高處走動時腳下是水槽而沒有橋面 */
+export const overWater = (arena: Arena, x: number, z: number, y: number): boolean => inSink(arena, x, z) && groundAt(arena, x, z, y) === -Infinity;
 
 export function sweepWorld(arena: Arena, x: number, y: number, z: number, dx: number, dy: number, dz: number, r: number, floor = true): Hit | null {
   const best: Hit = { t: 1.0000001, nx: 0, ny: 0, nz: 0, col: null };
@@ -120,6 +134,16 @@ export function sweepWorld(arena: Arena, x: number, y: number, z: number, dx: nu
 
 export function lineClear(arena: Arena, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r = 0.06): boolean {
   return !sweepWorld(arena, ax, ay, az, bx - ax, by - ay, bz - az, r, false);
+}
+
+/** 貼著地面能不能直直走過去:除了不撞到東西,也不能穿過水槽 */
+export function walkClear(arena: Arena, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): boolean {
+  const s = arena.sink;
+  if (s && Math.min(ay, by) < 0.9) {
+    const kx = s.rx + RIM + 0.05, kz = s.rz + RIM + 0.05, x = (ax - s.x) / kx, z = (az - s.z) / kz, dx = (bx - ax) / kx, dz = (bz - az) / kz, l = dx * dx + dz * dz, t = l > 0 ? Math.max(0, Math.min(1, -(x * dx + z * dz) / l)) : 0;
+    if ((x + dx * t) ** 2 + (z + dz * t) ** 2 < 1) return false;
+  }
+  return lineClear(arena, ax, ay, az, bx, by, bz, r);
 }
 
 /** 掃掠球對直立圓柱(玩家)。回傳 0~1 或 -1。 */

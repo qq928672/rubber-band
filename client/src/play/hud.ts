@@ -19,6 +19,7 @@ export class Hud {
   readonly root: HTMLElement; readonly corner: HTMLElement; readonly base: HTMLElement; readonly knob: HTMLElement; readonly fire: HTMLElement; readonly fire2: HTMLElement; readonly dodge: HTMLElement; readonly menu: HTMLElement;
   private time = h('div', { className: 'time' }); private rank = h('div', { className: 'rank' }); private feed = h('div', { className: 'feed' }); private hpN = h('b'); private hpF = h('i'); private ping = h('span', { className: 'ping' }); private ring: SVGCircleElement; private cross: HTMLElement; private mark = h('div', { className: 'mark' }); private hurt = h('div', { className: 'hurt' }); private dirs = h('div', { className: 'dirs' }); private big = h('div', { className: 'big' }); private down = h('div', { className: 'down' }); private hpWrap: HTMLElement; private net = h('div', { className: 'net' });
   private rows: { e: HTMLElement; s: HTMLElement; n: HTMLElement }[] = []; private key = ''; private lastT = ''; private lastHp = -1; private lastFull = false; private killer = -1; private bigT = 0; private foe = h('div', { className: 'foe' }, h('i')); private surv = true; private bomb = false; private cat = false; private rush = h('div', { className: 'rush' }); private lastRush = 0; private bkey = ''; private warnB = h('b'); private warn = h('div', { className: 'warn' }, this.warnB, h('strong')); private glow = h('div', { className: 'glow' }); private near = false; private beat = 0; private lastLeft = 0;
+  /** 後視鏡外框;畫面由 3D 舞台畫在它的位置 */ readonly mirror = h('div', { className: 'mirror' });
   /** 有人在拍得到的範圍內(準星與傳遞鍵提示) */
   inReach = false;
   /** 出局後的操作(單人模式可直接重來) */
@@ -34,7 +35,7 @@ export class Hud {
     this.fire = h('div', { className: 'btn fire', html: `<u></u>${LOOP}` }); this.fire2 = h('div', { className: 'btn fire2', html: `<u></u>${LOOP}` }); this.dodge = h('div', { className: 'btn dodge', html: `<u></u>${DASH}` }); this.menu = h('button', { className: 'pause', ariaLabel: '暫停選單', html: '<i></i><i></i>' });
     this.hpWrap = h('div', { className: 'hp' }, this.hpN, h('div', null, this.hpF));
     this.corner = h('div', { className: 'tr' }, this.ping, this.menu);
-    this.root = h('div', { className: 'hud', hidden: true }, this.rush, this.glow, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.warn, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, this.corner);
+    this.root = h('div', { className: 'hud', hidden: true }, this.rush, this.glow, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.mirror, this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.warn, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, this.corner);
   }
   get killerId(): number { return this.killer; }
   get touch(): HTMLElement { return this.root.querySelector('.touch')!; }

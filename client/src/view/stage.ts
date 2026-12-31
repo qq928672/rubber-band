@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import type { Arena } from '../../../shared/arena';
-import type { Rules } from '../../../shared/config';
-import { groundAt } from '../../../shared/physics';
+import { arenaKey, type Arena } from '../../../shared/arena';
+import { BATH, type Rules } from '../../../shared/config';
+import { groundAt, inSink } from '../../../shared/physics';
 import type { GameEvent } from '../../../shared/sim';
 import type { BandTracker, Frame, VisBand } from '../net/session';
 import { buildArenaView } from './arenaView';
@@ -11,6 +11,7 @@ import { BandMesh } from './bandMesh';
 import { Character } from './character';
 import { Fx } from './fx';
 import { JamFx } from './jamFx';
+import { Mirror } from './mirror';
 import { ItemsView } from './itemsView';
 import { FirstPersonHands, type HandState } from './hands';
 import { ITEM_COLOR, TEAM, type Quality } from './palette';
@@ -28,8 +29,8 @@ export class Stage {
   /** 由外部設定:聽者位置用相機;hideId 不顯示的角色;showHands 顯示第一人稱雙手 */
   hideId = -1; tagThrough = false; /** 選單背景的示範對戰不顯示名牌,避免和文字疊在一起 */ tags = true;
   /** 轉播可看見隱形玩家 */
-  seeGhost = false; readonly items: ItemsView; readonly bomb: BombFx; readonly jam: JamFx; readonly cat: CatFx; /** 目前操作的玩家;-1 為旁觀 */ me = -1;
-  private world: THREE.Group | null = null; private arenaKey = ''; private bandViews = new Map<VisBand, BandView>(); private pool: BandView[] = []; private limps: Limp[] = []; private teamCol = TEAM.map((c) => new THREE.Color(c)); private bandCol = TEAM.map((c) => new THREE.Color(c).lerp(new THREE.Color(0xe0bd7c), 0.3)); private sun: THREE.DirectionalLight; private maxDpr: number;
+  seeGhost = false; readonly items: ItemsView; readonly bomb: BombFx; readonly jam: JamFx; readonly cat: CatFx; readonly mirror: Mirror; /** 目前操作的玩家;-1 為旁觀 */ me = -1;
+  private world: THREE.Group | null = null; private arenaKey = ''; private bandViews = new Map<VisBand, BandView>(); private pool: BandView[] = []; private limps: Limp[] = []; private teamCol = TEAM.map((c) => new THREE.Color(c)); private bandCol = TEAM.map((c) => new THREE.Color(c).lerp(new THREE.Color(0xe0bd7c), 0.3)); private sun: THREE.DirectionalLight; private hemi: THREE.HemisphereLight; private maxDpr: number;
   private w = 0; private h = 0;
 
   constructor(canvas: HTMLCanvasElement, quality: Quality) {
@@ -38,7 +39,7 @@ export class Stage {
     this.renderer.autoClear = false; this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.12;
     this.maxDpr = quality === 'low' ? 1 : quality === 'mid' ? 1.6 : 2;
     this.scene.background = new THREE.Color(0xd8c8a6);
-    this.scene.add(new THREE.HemisphereLight(0xfff0d8, 0xa9713f, quality === 'low' ? 1.9 : 1.55));
+    this.scene.add((this.hemi = new THREE.HemisphereLight(0xfff0d8, 0xa9713f, 1.55)));
     const sun = (this.sun = new THREE.DirectionalLight(0xffcf94, quality === 'low' ? 2.3 : 3.1)); sun.position.set(-34, 40, 17); this.scene.add(sun, sun.target);
     const fill = new THREE.DirectionalLight(0xbcd6ff, 0.55); fill.position.set(30, 18, -24); this.scene.add(fill);
     if (quality !== 'low') {
@@ -47,26 +48,33 @@ export class Stage {
       // 手機:文具影子只烘一次,角色用柔邊圓影,省下每格重繪陰影
       if (quality === 'mid') this.renderer.shadowMap.autoUpdate = false;
     }
-    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.bomb = new BombFx(this.scene, this.fx, quality); this.jam = new JamFx(this.scene, this.fx, quality); this.cat = new CatFx(this.fx); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
+    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.bomb = new BombFx(this.scene, this.fx, quality); this.jam = new JamFx(this.scene, this.fx, quality); this.cat = new CatFx(this.fx); this.mirror = new Mirror(quality); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
     this.resize();
   }
 
   private arena: Arena | null = null;
   setArena(a: Arena, teams: number, rules: Rules = 'survival'): void {
-    this.arena = a; this.items.reset(); this.bomb.reset(); this.jam.setMode(rules === 'bomb');
-    if (this.arenaKey !== a.mode) {
+    this.arena = a; this.items.reset(); this.bomb.reset(); this.mirror.reset(); this.jam.setMode(rules === 'bomb');
+    if (this.arenaKey !== arenaKey(a)) {
       if (this.world) { this.scene.remove(this.world); this.world.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); if (m.material) for (const x of Array.isArray(m.material) ? m.material : [m.material]) x.dispose(); }); }
-      this.world = buildArenaView(a, this.quality); this.scene.add(this.world); this.arenaKey = a.mode; this.renderer.shadowMap.needsUpdate = true;
+      this.world = buildArenaView(a, this.quality); this.scene.add(this.world); this.arenaKey = arenaKey(a); this.mood(a.map === 'bath'); this.renderer.shadowMap.needsUpdate = true;
     }
     while (this.chars.length < 4) { const c = new Character(this.chars.length, this.quality); c.addTo(this.scene); this.chars.push(c); }
     this.chars.forEach((c, i) => { c.reset(); if (i >= teams) { c.root.visible = c.tag.visible = false; } });
     for (const v of this.bandViews.values()) this.release(v); this.bandViews.clear();
   }
 
+  /** 光線:教室是午後斜陽,浴室是清亮的晨光 */
+  private mood(bath: boolean): void {
+    const low = this.quality === 'low'; (this.scene.background as THREE.Color).setHex(bath ? 0x9cc6ca : 0xd8c8a6);
+    this.hemi.color.setHex(bath ? 0xf0fbff : 0xfff0d8); this.hemi.groundColor.setHex(bath ? 0x9dbdc0 : 0xa9713f); this.hemi.intensity = (low ? 1.9 : 1.55) * (bath ? 0.7 : 1);
+    this.sun.color.setHex(bath ? 0xffeccb : 0xffcf94); this.sun.intensity = (low ? 2.3 : 3.1) * (bath ? 0.86 : 1);
+  }
+
   resize(): void {
     const el = this.renderer.domElement, w = el.clientWidth || innerWidth, h = el.clientHeight || innerHeight; this.w = w; this.h = h;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, this.maxDpr) * this.scale); this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.mirror?.resized();
   }
   /** 自動降解析度(1 → 0.6) */
   setScale(s: number): void { s = Math.max(0.6, Math.min(1, s)); if (Math.abs(s - this.scale) > 0.01) { this.scale = s; this.resize(); } }
@@ -91,7 +99,7 @@ export class Stage {
     switch (e.e) {
       case 'shot': this.chars[e.o]?.onShot(); break;
       case 'hit': d.set(e.k[0], 0.4, e.k[1]).normalize(); this.chars[e.t]?.onHit(e.k[0], e.k[1], e.c); if (e.t !== this.hideId) this.fx.hit(e.p[0], e.p[1], e.p[2], d, 0.3 + e.c * 0.7, this.teamCol[e.f]); break;
-      case 'ko': this.chars[e.v]?.onKo(e.d[0], e.d[1]); if (!e.fall && e.v !== this.hideId) this.fx.ko(e.p[0], e.p[1], e.p[2], this.teamCol[e.v]); break;
+      case 'ko': if (e.fall && this.arena && inSink(this.arena, e.p[0], e.p[2])) { this.fx.splash(e.p[0], BATH.water, e.p[2]); this.sfx?.at('splash', e.p[0], 0, e.p[2], 1.2); } this.chars[e.v]?.onKo(e.d[0], e.d[1]); if (!e.fall && e.v !== this.hideId) this.fx.ko(e.p[0], e.p[1], e.p[2], this.teamCol[e.v]); break;
       case 'dodge': { const p = f.players[e.v]; this.chars[e.v]?.onDodge(e.d[0], e.d[1]); if (p) this.fx.dash(p.x, p.z, e.d[0], e.d[1]); break; }
       case 'evade': { const p = f.players[e.v]; if (p && e.v !== this.hideId) this.fx.evade(p.x, p.y, p.z, this.teamCol[e.v]); break; }
       case 'take': this.fx.pick(e.p[0], e.p[1], e.p[2], new THREE.Color(ITEM_COLOR[e.g])); if (e.o >= 0) for (const i of [e.v, e.o]) { const p = f.players[i]; if (p && i !== this.hideId) this.fx.spawn(p.x, p.z, this.teamCol[i]); } break;
@@ -105,9 +113,9 @@ export class Stage {
     this.cat.update(dt, f, this.chars, this.hideId);
     if (f.bomb) for (const p of f.players) { const c = this.chars[p.id]; if (c) c.fade = this.jam.clear(Math.hypot(p.x - this.camera.position.x, p.y + 1 - this.camera.position.y, p.z - this.camera.position.z)); }
     for (const p of f.players) this.chars[p.id]?.update(dt, p, this.time, this.camera, this.tagThrough, p.id === this.hideId, p.ghost && !this.seeGhost); if (!this.tags) for (const c of this.chars) c.tag.visible = false;
-    this.items.update(dt, f, this.time, this.hideId);
+    this.items.update(dt, f, this.time, this.hideId, this.camera.position);
     this.drawBands(dt, t); this.fx.update(dt, this.h * this.renderer.getPixelRatio());
-    const r = this.renderer; r.clear(); r.render(this.scene, this.camera);
+    const r = this.renderer; r.clear(); r.render(this.scene, this.camera); this.mirror.draw(dt, r, this.scene, this.camera, this.w, this.h);
     if (hand) { this.hands.setTeam(hand.id); this.hands.setCat(!!f.cat?.cats[hand.id]); this.hands.update(dt, hand, this.time, this.w / this.h); r.clearDepth(); r.render(this.hands.scene, this.hands.camera); }
     this.jam.draw(r, this.w / this.h);
   }

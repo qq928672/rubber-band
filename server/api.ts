@@ -1,4 +1,4 @@
-import { PICKS, type Mode, type Pick } from '../shared/config';
+import { MAP_PICKS, PICKS, type MapPick, type Mode, type Pick } from '../shared/config';
 
 // 去除易混淆字元(0/O、1/I/L)
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -13,5 +13,6 @@ export const parseMode = (body: unknown): Mode | null => {
   return m && MODES.includes(m) ? m : null;
 };
 /** 玩法:沒指定就是一般模式 */
+export const parseMap = (v: unknown): MapPick => { const m = (v as { map?: MapPick } | null)?.map; return m && MAP_PICKS.includes(m) ? m : 'desk'; };
 export const parsePick = (v: unknown): Pick => { const p = (v as { pick?: Pick } | null)?.pick; return p && PICKS.includes(p) ? p : 'survival'; };
 export const ROOM_PATH = /^\/api\/rooms\/([A-Z0-9]{4})(\/ws)?$/;

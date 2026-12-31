@@ -1,9 +1,15 @@
-import type { Mode } from './config';
+import type { MapId, Mode } from './config';
 
 export type Surface = 'bounce' | 'absorb';
 export type Prop =
   | 'rail' | 'ruler' | 'eraser' | 'pencil' | 'pencilcase' | 'notebook'
-  | 'step' | 'dict' | 'bridge' | 'exam' | 'sharpener' | 'whiteout' | 'paperball' | 'gluestick';
+  | 'step' | 'dict' | 'bridge' | 'exam' | 'sharpener' | 'whiteout' | 'paperball' | 'gluestick'
+  | 'glass' | 'comb' | 'towel' | 'towelstep' | 'brush' | 'duck' | 'duckhead' | 'shampoo' | 'bodywash' | 'sponge' | 'paste' | 'roll' | 'cup' | 'towelroll' | 'faucet' | 'spout' | 'pump';
+/** 有路可以走上去的頂面,以及其中可佔領的高台 */
+export const WALK_TOPS = new Set<Prop>(['step', 'dict', 'bridge', 'pencilcase', 'towel', 'towelstep', 'brush']);
+export const PERCHES = new Set<Prop>(['dict', 'pencilcase', 'towel']);
+/** 橢圓形水槽:走路不會掉進去,被重擊才會 */
+export interface Sink { x: number; z: number; rx: number; rz: number }
 
 /** 碰撞體的頂面都可以站立;高低差在 stepUp 以內會自動踏上。yaw 與 three.js 的 rotation.y 同義。 */
 export interface Collider {
@@ -21,7 +27,8 @@ export interface Collider {
 }
 export interface Spawn { x: number; z: number; yaw: number }
 export interface Arena {
-  mode: Mode;
+  mode: Mode; map: MapId;
+  sink: Sink | null; /** 會打滑的泡沫水 */ wet: { x: number; z: number; r: number }[];
   deskX: number; deskZ: number;
   /** 有效戰鬥範圍 */
   x0: number; x1: number; z0: number; z1: number;
@@ -33,7 +40,7 @@ export const DESK_X = 24;
 export const DESK_Z = 16;
 const RAIL_H = 2.3;
 
-export function buildArena(mode: Mode): Arena {
+export function buildArena(mode: Mode, map: MapId = 'desk'): Arena {
   const cs: Collider[] = [];
   const box = (prop: Prop, surf: Surface, x: number, z: number, lx: number, lz: number, h: number, yaw = 0, tint = 0, y0 = 0) =>
     cs.push({ id: cs.length, shape: 'box', prop, surf, x, z, hx: lx / 2, hz: lz / 2, y0, h, yaw, c: Math.cos(yaw), s: Math.sin(yaw), tint });
@@ -45,6 +52,7 @@ export function buildArena(mode: Mode): Arena {
   const pair = (fn: (x: number, z: number, side: number) => void, x: number, z: number) => { fn(x, z, 0); fn(-x, -z, 1); };
   const face = (x: number, z: number, cx = 0, cz = 0) => Math.atan2(-(cx - x), -(cz - z));
 
+  if (map === 'bath') return buildBath();
   if (mode === 'duel') {
     // 桌子左側三分之二、靠前緣的小場地。三面以尺圍住,前緣留兩個缺口。左右鏡像對稱。
     const X = 15, z0 = -5.5, z1 = DESK_Z, mid = (z0 + z1) / 2;
@@ -69,7 +77,7 @@ export function buildArena(mode: Mode): Arena {
       { x: -12.6, z: z1 - 2.6 }, { x: 12.6, z: z1 - 2.6 },
       { x: -8.8, z: z0 + 1.7 }, { x: 8.8, z: z0 + 1.7 },
     ].map((p) => ({ ...p, yaw: face(p.x, p.z, 0, mid) }));
-    return { mode, deskX: DESK_X, deskZ: DESK_Z, x0: -X, x1: X, z0, z1, colliders: cs, spawns };
+    return { mode, map, sink: null, wet: [], deskX: DESK_X, deskZ: DESK_Z, x0: -X, x1: X, z0, z1, colliders: cs, spawns };
   }
 
   // 四人/單人:完整課桌
@@ -106,5 +114,51 @@ export function buildArena(mode: Mode): Arena {
     { x: -21, z: -13 }, { x: 21, z: 13 }, { x: 21, z: -12.6 }, { x: -21, z: 12.6 },
     { x: -3.2, z: 12.8 }, { x: 3.2, z: -13.2 }, { x: 21.2, z: 1.6 }, { x: -21.2, z: -1.6 },
   ].map((p) => ({ ...p, yaw: face(p.x, p.z) }));
-  return { mode, deskX: DESK_X, deskZ: DESK_Z, x0: -DESK_X, x1: DESK_X, z0: -DESK_Z, z1: DESK_Z, colliders: cs, spawns };
+  return { mode, map, sink: null, wet: [], deskX: DESK_X, deskZ: DESK_Z, x0: -DESK_X, x1: DESK_X, z0: -DESK_Z, z1: DESK_Z, colliders: cs, spawns };
+
+  /** 浴室洗手台:中央水槽,牙刷橫跨水面連接兩側毛巾高台,整體 180 度旋轉對稱 */
+  function buildBath(): Arena {
+    const duelMap = mode === 'duel', cz = duelMap ? 5.25 : 0, X = duelMap ? 15 : DESK_X, z0 = duelMap ? -5.5 : -DESK_Z, z1 = DESK_Z, wet: Arena['wet'] = [];
+    const two = (fn: (x: number, z: number, side: number) => void, x: number, z: number) => { fn(x, cz + z, 0); fn(-x, cz - z, 1); };
+    const towels = (x: number, z: number, dz: number) => { for (let i = 0; i < 5; i++) box('towelstep', 'absorb', x, z + dz * i * 1.25, 2.2, 1.25, (i + 1) * 0.5, 0, i); };
+    const duck = (x: number, z: number, i: number, r: number) => { const a = i ? 0.7 : 0.7 + Math.PI; cyl('duck', 'bounce', x, z, r, r * 1.05, i); cyl('duckhead', 'bounce', x + Math.sin(a) * r * 0.5, z + Math.cos(a) * r * 0.5, r * 0.6, r * 1.95, i); };
+    const puddle = (x: number, z: number, r: number) => two((px, pz) => wet.push({ x: px, z: pz, r }), x, z);
+    let spawns: { x: number; z: number }[], sink: Sink;
+    if (duelMap) {
+      sink = { x: 0, z: cz, rx: 4.5, rz: 2.9 };
+      const g = (x: number, z: number, lx: number, lz: number, t: number) => box('glass', 'bounce', x, z, lx, lz, RAIL_H, 0, t);
+      g(-7.6, z0, 15, 0.4, 0); g(7.6, z0, 15, 0.4, 1); g(-X, z0 + 5.5, 0.4, 10.4, 0); g(-X, z1 - 5.3, 0.4, 10.2, 1); g(X, z0 + 5.5, 0.4, 10.4, 1); g(X, z1 - 5.3, 0.4, 10.2, 0);
+      g(0, z1 - 0.3, 9, 0.4, 0); g(-12.2, z1 - 0.3, 5.2, 0.4, 1); g(12.2, z1 - 0.3, 5.2, 0.4, 1);
+      two((x, z, i) => box('towel', 'absorb', x, z, 3.6, 3.6, 3, 0, i), -7.4, 0); two((x, z, i) => towels(x, z, i ? 1 : -1), -7.4, 7.425);
+      box('brush', 'bounce', 0, cz, 11.8, 1.5, 3.02, 0, 0, 2.84);
+      cyl('faucet', 'bounce', 0, cz - 4.9, 0.9, 4.6); box('spout', 'bounce', 0, cz - 3.2, 0.9, 3.8, 5.9, 0, 0, 5.1); cyl('pump', 'bounce', 0, cz + 4.9, 0.95, 3.4);
+      two((x, z) => box('comb', 'bounce', x, z, 6.4, 0.3, 2.6, 0.4), -6.6, -6.4);
+      two((x, z, i) => cyl('shampoo', 'bounce', x, z, 1.15, 4.2, i), -11.6, 3.4);
+      two((x, z, i) => box('sponge', 'absorb', x, z, 3.4, 2, 2.1, 0.5, i), 3.6, -7.4);
+      two((x, z) => cyl('roll', 'absorb', x, z, 1.2, 2), -11.6, -3.4);
+      puddle(-3.4, 7.4, 1.9); puddle(-12.2, 0, 1.9);
+      spawns = [{ x: -12.9, z: cz }, { x: 12.9, z: cz }, { x: -12.6, z: z1 - 2.4 }, { x: 12.6, z: z0 + 2.4 }, { x: -12.6, z: z0 + 2 }, { x: 12.6, z: z1 - 2.6 }];
+    } else {
+      sink = { x: 0, z: 0, rx: 7.6, rz: 4.6 };
+      const gx = DESK_X - 0.3, gz = DESK_Z - 0.3, g = (x: number, z: number, lx: number, lz: number, t: number) => two((px, pz) => box('glass', 'bounce', px, pz, lx, lz, RAIL_H, 0, t), x, z);
+      g(16.4, -gz, 14.6, 0.4, 0); g(-1, -gz, 11, 0.4, 1); g(-17.6, -gz, 12.2, 0.4, 0); g(gx, -7.7, 0.4, 15.4, 1); g(gx, 10.2, 0.4, 11, 0);
+      two((x, z, i) => box('towel', 'absorb', x, z, 4.4, 4.4, 3, 0, i), -11.2, 0); two((x, z, i) => towels(x, z, i ? 1 : -1), -11.2, 7.825);
+      box('brush', 'bounce', 0, 0, 18.8, 1.5, 3.02, 0, 0, 2.84);
+      cyl('faucet', 'bounce', 0, -6.8, 1.15, 4.8); box('spout', 'bounce', 0, -4.6, 1.1, 5, 6.3, 0, 0, 5.3); cyl('pump', 'bounce', 0, 6.8, 1.2, 4.2);
+      two((x, z, i) => duck(x, z, i, 1.9), -5.4, -10);
+      two((x, z) => box('comb', 'bounce', x, z, 10, 0.32, 2.7, 0.2), -12.6, -7.2);
+      two((x, z, i) => cyl('shampoo', 'bounce', x, z, 1.55, 5, i), -17.6, 4.6);
+      two((x, z, i) => box('bodywash', 'bounce', x, z, 3.2, 2.1, 4.4, 0.3, i), 10.4, -12);
+      two((x, z, i) => box('sponge', 'absorb', x, z, 4.2, 2.4, 2.2, 0.5, i), -16.6, 10);
+      two((x, z, i) => box('paste', 'bounce', x, z, 7.4, 1.4, 1.1, -0.15, i), 3.4, -10.8);
+      two((x, z) => cyl('roll', 'absorb', x, z, 1.7, 2.7), -15.4, -11.8);
+      two((x, z) => cyl('cup', 'bounce', x, z, 1.35, 3.2), 6.8, -6.9);
+      two((x, z, i) => box('towelroll', 'absorb', x, z, 1.7, 5.2, 1.7, 0.12, i), -17.4, -3);
+      puddle(-6.6, -6.6, 2.4); puddle(18.4, 8.6, 2.9); puddle(-13.4, 13, 2);
+      spawns = [{ x: -21, z: -13 }, { x: 21, z: 13 }, { x: 21, z: -12.6 }, { x: -21, z: 12.6 }, { x: -3.2, z: 13.4 }, { x: 3.2, z: -13.4 }, { x: 21.2, z: 1.6 }, { x: -21.2, z: -1.6 }];
+    }
+    return { mode, map, sink, wet, deskX: DESK_X, deskZ: DESK_Z, x0: -X, x1: X, z0, z1, colliders: cs, spawns: spawns.map((p) => ({ ...p, yaw: face(p.x, p.z, 0, cz) })) };
+  }
 }
+/** 不同模式與地圖的場地各自快取用的名稱 */
+export const arenaKey = (a: Arena): string => `${a.map}-${a.mode}`;

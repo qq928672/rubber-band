@@ -1,6 +1,6 @@
-import { BAL, BOMB, CAT, HIST, JAM, rushScale, BOT_NAMES, DEFAULT_RULES, DT, ITEMS, ITEM_KINDS, TICK_RATE, type Ammo, type Difficulty, type ItemEffect, type JamKind, type ItemKind, type Mode, type Rules } from './config';
+import { BAL, BATH, BOMB, CAT, HIST, JAM, rushScale, BOT_NAMES, DEFAULT_RULES, DT, ITEMS, ITEM_KINDS, TICK_RATE, type Ammo, type Difficulty, type ItemEffect, type JamKind, type ItemKind, type MapId, type Mode, type Rules } from './config';
 import { buildArena, type Arena } from './arena';
-import { bandDamage, bandRadius, groundAt, launchBand, pushOut, shotSpread, stepBand, sweepPlayer, lineClear, type Band } from './physics';
+import { bandDamage, bandRadius, groundAt, launchBand, pushOut, shotSpread, stepBand, sweepPlayer, lineClear, inSink, overWater, type Band } from './physics';
 import { BotBrain, navFor } from './ai';
 import { reach, type BombView, type CatView, type Jam } from './bomb';
 import { BombBrain } from './bombAi';
@@ -145,7 +145,9 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
   // 水平移動:加減速收斂,停步時有自然滑停
   const speed = BAL.moveSpeed * (p.charging ? BAL.chargeMoveScale : 1) * (p.fast > 0 ? ITEMS.fastScale : 1) * (p.slow > 0 ? ITEMS.slowScale : 1) * p.boost;
   const tx = wx * speed, tz = wz * speed;
-  const rate = (wx * wx + wz * wz > 0.01 ? BAL.accel : BAL.decel) * DT;
+  // 泡沫水上加速、煞車、轉向都變鈍
+  const slip = p.y < 0.1 && arena.wet.some((w) => (p.x - w.x) ** 2 + (p.z - w.z) ** 2 < w.r * w.r);
+  const rate = (wx * wx + wz * wz > 0.01 ? BAL.accel * (slip ? BATH.slipAccel : 1) : BAL.decel * (slip ? BATH.slipDecel : 1)) * DT;
   const ex = tx - p.vx, ez = tz - p.vz, el = Math.hypot(ex, ez);
   if (el <= rate) { p.vx = tx; p.vz = tz; } else { p.vx += (ex / el) * rate; p.vz += (ez / el) * rate; }
 
@@ -156,7 +158,7 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
     p.vx = p.ddx * BAL.moveSpeed * 0.6; p.vz = p.ddz * BAL.moveSpeed * 0.6;
     p.dodgeT = Math.max(0, p.dodgeT - DT);
   }
-  const knock = Math.hypot(p.kx, p.kz);
+  const knock = Math.hypot(p.kx, p.kz), fx = p.x, fz = p.z;
   p.x += (ux + p.kx) * DT; p.z += (uz + p.kz) * DT;
   const kd = Math.exp(-BAL.knockDecay * DT);
   p.kx *= kd; p.kz *= kd;
@@ -164,9 +166,17 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
 
   if (p.falling) {
     p.vy -= BAL.gravity * DT; p.y += p.vy * DT;
+    // 掉進水槽的人留在水槽裡
+    const s = arena.sink; if (s && Math.abs(p.x) < arena.deskX && Math.abs(p.z) < arena.deskZ) { const q = Math.hypot((p.x - s.x) / (s.rx - 0.5), (p.z - s.z) / (s.rz - 0.5)); if (q > 1) { p.x = s.x + (p.x - s.x) / q; p.z = s.z + (p.z - s.z) / q; } }
     return out;
   }
-  pushOut(p, BAL.playerRadius, arena, p.y);
+  const flung = knock >= BAL.edgeBreakSpeed && !p.tag;
+  pushOut(p, BAL.playerRadius, arena, p.y, !flung);
+  if (arena.sink && overWater(arena, p.x, p.z, p.y)) {
+    if (flung) { p.falling = true; p.vy = 1.5; p.charging = false; p.charge = 0; p.dodgeT = 0; out.fell = true; return out; }
+    // 自己走不會從橋上踩空:沿著橋邊滑,走不動就停在原地
+    if (!overWater(arena, p.x, fz, p.y)) p.z = fz; else if (!overWater(arena, fx, p.z, p.y)) p.x = fx; else { p.x = fx; p.z = fz; }
+  }
   const lx = arena.deskX, lz = arena.deskZ;
   if (knock < BAL.edgeBreakSpeed || p.tag) {
     // 正常走路與閃避不會失足,只有被重擊才會掉下桌
@@ -220,10 +230,10 @@ export class Game {
   readonly mode: Mode;
   readonly rand: () => number;
 
-  constructor(mode: Mode, seats: Seat[], rand: () => number = Math.random, rules: Rules = DEFAULT_RULES, seconds: number = rules === 'bomb' ? BOMB.matchSeconds : rules === 'cat' ? CAT.roundSeconds[mode] : BAL.matchSeconds) {
+  constructor(mode: Mode, seats: Seat[], rand: () => number = Math.random, rules: Rules = DEFAULT_RULES, seconds: number = rules === 'bomb' ? BOMB.matchSeconds : rules === 'cat' ? CAT.roundSeconds[mode] : BAL.matchSeconds, map: MapId = 'desk') {
     this.mode = mode; this.rand = rand; this.rules = rules; this.time = rules === 'survival' ? 0 : seconds; if (rules === 'bomb') { this.itemsOn = false; this.jamT = Math.max(JAM.first, JAM.everyMin + rand() * (JAM.everyMax - JAM.everyMin)); }
     if (rules === 'cat') { this.itemsOn = false; this.time = this.catLen = seconds; }
-    this.arena = buildArena(mode);
+    this.arena = buildArena(mode, map);
     seats.forEach((s, id) => {
       const sp = this.arena.spawns[id];
       this.players.push({
@@ -300,7 +310,7 @@ export class Game {
     if (!this.frozen) { this.stepBands(); if (this.itemsOn) this.stepItems(); }
     for (const p of this.players) {
       if (p.protect && p.inv <= 0) p.protect = false;
-      if (p.alive && p.falling && p.y < -7) this.knockOut(p, null);
+      if (p.alive && p.falling && p.y < (inSink(this.arena, p.x, p.z) ? BATH.sinkOut : -7)) this.knockOut(p, null);
       if (!p.alive && p.out < 0) { p.respawnT -= DT; if (p.respawnT <= 0) this.respawn(p); }
     }
   }
@@ -543,8 +553,9 @@ export class Game {
       if (d2 >= R * R) continue;
       const d = Math.sqrt(d2) || 1e-3, k = (R - d) * 0.25;
       const nx = d2 > 1e-6 ? dx / d : 1, nz = d2 > 1e-6 ? dz / d : 0;
-      a.x -= nx * k; a.z -= nz * k; b.x += nx * k; b.z += nz * k;
+      const ax = a.x, az = a.z, bx = b.x, bz = b.z; a.x -= nx * k; a.z -= nz * k; b.x += nx * k; b.z += nz * k;
       pushOut(a, BAL.playerRadius, this.arena, a.y); pushOut(b, BAL.playerRadius, this.arena, b.y);
+      if (this.arena.sink) { if (overWater(this.arena, a.x, a.z, a.y)) { a.x = ax; a.z = az; } if (overWater(this.arena, b.x, b.z, b.y)) { b.x = bx; b.z = bz; } }
     }
   }
 

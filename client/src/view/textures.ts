@@ -2,10 +2,10 @@ import * as THREE from 'three';
 
 /** 所有貼圖皆以 Canvas 程序化繪製,不需下載任何美術檔。 */
 const KAI = '"DFKai-SB","BiauKai","Kaiti TC","KaiTi",serif';
-const SANS = '"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif';
+export const SANS = '"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif';
 
 function seeded(s: number) { return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
-function make(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number, r: () => number) => void, repeat = false, seed = 7): THREE.CanvasTexture {
+export function make(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number, r: () => number) => void, repeat = false, seed = 7): THREE.CanvasTexture {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   draw(c.getContext('2d')!, w, h, seeded(seed));
   const t = new THREE.CanvasTexture(c);
@@ -14,7 +14,7 @@ function make(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: numbe
   return t;
 }
 const cache = new Map<string, THREE.CanvasTexture>();
-const memo = (k: string, f: () => THREE.CanvasTexture) => { let t = cache.get(k); if (!t) cache.set(k, (t = f())); return t; };
+export const memo = (k: string, f: () => THREE.CanvasTexture) => { let t = cache.get(k); if (!t) cache.set(k, (t = f())); return t; };
 
 export const wood = () => memo('wood', () => make(1024, 1024, (g, w, h, r) => {
   g.fillStyle = '#c08a50'; g.fillRect(0, 0, w, h);

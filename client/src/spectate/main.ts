@@ -2,7 +2,7 @@ import '@fontsource/barlow-condensed/latin-600.css';
 import '@fontsource/barlow-condensed/latin-800-italic.css';
 import '../style.css';
 import './cast.css';
-import { MODE_INFO, PICK_LABEL, RULES_LABEL, type Mode, type Rules } from '../../../shared/config';
+import { MODE_INFO, PICK_LABEL, RULES_LABEL, type MapId, type Mode, type Rules } from '../../../shared/config';
 import type { RoomState } from '../../../shared/protocol';
 import type { GameEvent } from '../../../shared/sim';
 import { LocalSession, NetSession, type BandTracker, type Frame } from '../net/session';
@@ -50,13 +50,13 @@ function enter(code: string): void {
   room?.close(); exit.hidden = false; exit.textContent = '離開房間'; history.replaceState(null, '', `/spectate?room=${code}`);
   room = new RoomClient(code, 'spectator', '', {
     welcome: (_y, r) => { state = r; if (r.status === 'lobby') lobby(); else if (r.status === 'result' && !session) finish(); }, room: (r) => { const was = state?.status; state = r; if (r.status === 'result' && was !== 'result') finish(); else if (r.status === 'lobby') lobby(); },
-    start: (m, names, bots, rules) => { if (session && live && session.names.join() === names.join() && session.frame.phase !== 'over') return; begin(m, names, bots, rules); },
+    start: (m, names, bots, rules, map) => { if (session && live && session.names.join() === names.join() && session.frame.phase !== 'over') return; begin(m, names, bots, rules, map); },
     // 觀戰端刻意多緩衝約 0.15 秒,換取更平滑的運鏡
     snap: (s) => { session?.onSnapshot(s, performance.now()); if (live) rec.snap(s); }, events: (k, ev) => { session?.onEvents(k, ev, performance.now()); if (live) rec.events(k, ev); },
     link: (l) => net(l === 'retry' ? '重新連線中' : ''), error: (_c, m) => { room = null; history.replaceState(null, '', '/spectate'); entry(m); },
   });
 }
-function begin(m: Mode, names: string[], bots: boolean[], rules: Rules): void { demo = null; replay = null; queue = []; session = new NetSession(m, names, bots, -1, null, 9, rules); live = true; rec.reset(); stage.setArena(session.arena, names.length, rules); stage.me = -1; stage.tags = true; stage.jam.cast = true; stage.hook(session.bands); stage.warm(); dir = new Director(session.arena); over.start(m, names, rules); over.root.hidden = hideUi; screen.hidden = true; if (hintLeft-- > 0) { keys(); help.hidden = hideUi; setTimeout(() => (help.hidden = true), 9000); } sfx.startMusic(); }
+function begin(m: Mode, names: string[], bots: boolean[], rules: Rules, map: MapId): void { demo = null; replay = null; queue = []; session = new NetSession(m, names, bots, -1, null, 9, rules, map); live = true; rec.reset(); stage.setArena(session.arena, names.length, rules); stage.me = -1; stage.tags = true; stage.jam.cast = true; stage.hook(session.bands); stage.warm(); dir = new Director(session.arena); over.start(m, names, rules); over.root.hidden = hideUi; screen.hidden = true; if (hintLeft-- > 0) { keys(); help.hidden = hideUi; setTimeout(() => (help.hidden = true), 9000); } sfx.startMusic(); }
 let hintLeft = 1;
 const upNext = (r: RoomState) => (r.pick === 'random' ? '下一局隨機,' : r.pick === 'each' ? `下一局 ${RULES_LABEL[r.next!]},` : '');
 /** 對戰結束:等畫面播到終點 → 精華回放 → 結算 */

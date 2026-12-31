@@ -1,4 +1,4 @@
-import { ITEM_KINDS, type Ammo, type Difficulty, type JamKind, type Pick, type Mode, type Rules } from './config';
+import { ITEM_KINDS, type Ammo, type Difficulty, type JamKind, type Pick, type MapId, type MapPick, type Mode, type Rules } from './config';
 import type { BombView, CatView } from './bomb';
 import type { Body, Cmd, Game, Item, GameEvent, Phase, ResultRow } from './sim';
 
@@ -125,7 +125,7 @@ export function decodeSnapshot(buf: ArrayBuffer): Snapshot | null {
 // ---- JSON 控制訊息 ----
 export interface SeatInfo { slot: number; name: string; ready: boolean; connected: boolean; bot: boolean; host: boolean }
 export interface RoomState {
-  code: string; mode: Mode; /** 進行中或剛結束那局的玩法;大廳時為下一局(隨機時為 survival,以 next 為準) */ rules: Rules; pick: Pick; /** 下一局玩法,null = 隨機 */ next: Rules | null; /** 已打幾局(各玩一遍用) */ round: number; status: 'lobby' | 'playing' | 'result'; seats: SeatInfo[]; spectators: number;
+  code: string; mode: Mode; /** 進行中或剛結束那局的玩法;大廳時為下一局(隨機時為 survival,以 next 為準) */ rules: Rules; pick: Pick; /** 下一局玩法,null = 隨機 */ next: Rules | null; /** 已打幾局(各玩一遍用) */ round: number; /** 地圖:指定一張或每局輪流 */ map: MapPick; status: 'lobby' | 'playing' | 'result'; seats: SeatInfo[]; spectators: number;
   fillBots: boolean; difficulty: Difficulty; results: ResultRow[] | null; canStart: boolean;
 }
 export type ClientMsg =
@@ -133,7 +133,7 @@ export type ClientMsg =
   | { t: 'ready'; v: boolean }
   | { t: 'start' }
   | { t: 'again' }
-  | { t: 'opts'; fillBots?: boolean; difficulty?: Difficulty; pick?: Pick }
+  | { t: 'opts'; fillBots?: boolean; difficulty?: Difficulty; pick?: Pick; map?: MapPick }
   | { t: 'lobby' }
   | { t: 'leave' }
   | { t: 'ping'; c: number }
@@ -142,7 +142,7 @@ export type ClientMsg =
 export type ServerMsg =
   | { t: 'welcome'; you: number; token: string; room: RoomState }
   | { t: 'room'; room: RoomState }
-  | { t: 'start'; mode: Mode; rules: Rules; names: string[]; bots: boolean[] }
+  | { t: 'start'; mode: Mode; rules: Rules; map: MapId; names: string[]; bots: boolean[] }
   | { t: 'ev'; k: number; ev: GameEvent[] }
   | { t: 'pong'; c: number }
   | { t: 'err'; code: 'full' | 'started' | 'nofound' | 'replaced'; msg: string };

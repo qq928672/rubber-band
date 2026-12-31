@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { Mode } from '../shared/config';
+import { MAPS, type Mode } from '../shared/config';
 import { buildArena } from '../shared/arena';
 import { pushOut } from '../shared/physics';
 import { newBody, stepBody, type Body } from '../shared/sim';
 
 /** 從任何位置、任何高度落下後,都要走得回出生點,也不能只能原地打轉。 */
 describe('不會被困住', () => {
-  for (const m of ['duel', 'ffa'] as Mode[]) it(`${m}:全場任意位置都走得出來`, () => {
-    const G = 0.7, a = buildArena(m), nodes = new Map<string, Body>(), rev = new Map<string, string[]>(), q: string[] = []; let least = 9, outside = 0;
+  for (const map of MAPS) for (const m of ['duel', 'ffa'] as Mode[]) it(`${map} ${m}:全場任意位置都走得出來`, () => {
+    const G = 0.7, a = buildArena(m, map), nodes = new Map<string, Body>(), rev = new Map<string, string[]>(), q: string[] = []; let least = 9, outside = 0;
     const run = (b: Body, mx: number, mz: number, n: number) => { for (let i = 0; i < n; i++) stepBody(b, { seq: 0, mx, mz, yaw: 0, pitch: 0, btn: 0 }, a, false, false); };
     const add = (b: Body) => { const k = `${Math.round(b.x / G)},${Math.round(b.z / G)},${Math.round(b.y * 2)}`; if (!nodes.has(k)) { nodes.set(k, b); q.push(k); if (b.x < a.x0 || b.x > a.x1 || b.z < a.z0 || b.z > a.z1) outside++; } return k; };
     const at = (x: number, y: number, z: number) => Object.assign(newBody(), { x, y, z }), home = a.spawns.map((s) => add(at(s.x, 0, s.z)));

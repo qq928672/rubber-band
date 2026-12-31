@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BAL, ITEMS, ITEM_KINDS, type ItemKind, type Mode } from '../shared/config';
+import { BAL, ITEMS, MAPS, ITEM_KINDS, type ItemKind, type Mode } from '../shared/config';
 import { buildArena } from '../shared/arena';
 import { navFor } from '../shared/ai';
 import { pushOut } from '../shared/physics';
@@ -12,8 +12,8 @@ const give = (g: Game, id: number, k: ItemKind) => (g as unknown as { take(p: un
 const ready = () => { const g = duel(), f = faceOff(g, 5); return { g, ...f }; };
 
 describe('道具', () => {
-  for (const m of ['duel', 'ffa'] as Mode[]) it(`${m}:出現點都走得到、不在牆裡、左右對稱`, () => {
-    const a = buildArena(m), n = navFor(a), P = n.itemPads; expect(P.length).toBeGreaterThanOrEqual(ITEMS.max[m] + 2);
+  for (const map of MAPS) for (const m of ['duel', 'ffa'] as Mode[]) it(`${map} ${m}:出現點都走得到、不在牆裡、左右對稱`, () => {
+    const a = buildArena(m, map), n = navFor(a), P = n.itemPads; expect(P.length).toBeGreaterThanOrEqual(ITEMS.max[m] + 2);
     for (const p of P) {
       const q = { x: p.x, z: p.z }; pushOut(q, BAL.playerRadius, a, p.y); expect(Math.hypot(q.x - p.x, q.z - p.z), `${p.x},${p.z}`).toBeLessThan(1e-6);
       const mz = a.spawns[0].z + a.spawns[1].z; expect(P.some((o) => Math.hypot(o.x + p.x, o.z + p.z - mz) <= 1.01), `${p.x},${p.z} 沒有對稱點`).toBe(true); for (const s of a.spawns) expect(n.reachable({ x: s.x, y: 0, z: s.z }, p)).toBe(true);

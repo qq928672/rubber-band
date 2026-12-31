@@ -234,6 +234,17 @@ export const PICKS = Object.keys(PICK_LABEL) as Pick[];
 export const nextRules = (p: Pick, round: number): Rules | null => (p === 'random' ? null : p === 'each' ? PLAYLIST[round % PLAYLIST.length] : p);
 export const drawRules = (p: Pick, round: number, rand: () => number = Math.random): Rules => nextRules(p, round) ?? PLAYLIST[Math.floor(rand() * PLAYLIST.length)];
 
+/** 地圖 */
+export type MapId = 'desk' | 'bath';
+export type MapPick = MapId | 'turn';
+export const MAPS: MapId[] = ['bath', 'desk'];
+export const MAP_LABEL: Record<MapPick, string> = { desk: '課桌', bath: '浴室', turn: '輪流' };
+export const MAP_PICKS: MapPick[] = ['desk', 'bath', 'turn'];
+/** 第 round 局(從 0 起)的地圖;輪流 = 每局換一張 */
+export const mapFor = (p: MapPick, round: number): MapId => (p === 'turn' ? MAPS[round % MAPS.length] : p);
+/** 浴室:泡沫水打滑(加速與煞車剩多少)、水槽水面與判定落水的高度 */
+export const BATH = { slipAccel: 0.3, slipDecel: 0.12, water: -1.55, sinkOut: -3 };
+
 export const BOT_NAMES = ['阿原', '小尺', '擦擦', '鉛鉛'];
 export const NAME_MAX = 8;
 
@@ -241,3 +252,6 @@ export function cleanName(raw: unknown, fallback: string): string {
   const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e<>&"']/g, '').trim();
   return Array.from(s).slice(0, NAME_MAX).join('') || fallback;
 }
+
+/** 後視鏡:追的人在背後這個範圍內才出現(公尺、弧度);解析度與更新頻率刻意壓低,省手機效能 */
+export const MIRROR = { range: 10, keep: 2.5, /** 離正前方超過這個角度才算背後 */ side: 1.05, /** 離開條件後再停留的秒數 */ linger: 0.5, /** 水平視角 */ fov: 1.75, hz: 30, hzLow: 20 };

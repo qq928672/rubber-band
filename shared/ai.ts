@@ -1,6 +1,6 @@
 import { HIST, BAL, BOTS, ITEMS, DT, TICK_RATE, type BotTuning, type Difficulty } from './config';
-import type { Arena } from './arena';
-import { bandSpeed, groundAt, launchBand, lineClear, pushOut, stepBand, sweepPlayer } from './physics';
+import { PERCHES, WALK_TOPS, arenaKey, type Arena } from './arena';
+import { bandSpeed, groundAt, launchBand, lineClear, pushOut, stepBand, sweepPlayer, walkClear } from './physics';
 import type { Cmd, Game, Player } from './sim';
 
 export interface P3 { x: number; y: number; z: number }
@@ -30,7 +30,7 @@ class NavGrid {
       const x = this.x0 + (c % this.w), z = this.z0 + Math.floor(c / this.w);
       if (x < arena.x0 + 0.9 || x > arena.x1 - 0.9 || z < arena.z0 + 0.9 || z > arena.z1 - 0.9) continue;
       const ys = new Set([0]);
-      for (const k of arena.colliders) if (k.prop === 'step' || k.prop === 'dict' || k.prop === 'bridge' || k.prop === 'pencilcase') if (Math.abs(x - k.x) < k.hx + 0.215 && Math.abs(z - k.z) < k.hz + 0.215) ys.add(k.h);
+      for (const k of arena.colliders) if (WALK_TOPS.has(k.prop)) if (Math.abs(x - k.x) < k.hx + 0.215 && Math.abs(z - k.z) < k.hz + 0.215) ys.add(k.h);
       for (const y of ys) {
         if (Math.abs(groundAt(arena, x, z, y) - y) > 0.1) continue;
         const p = { x, z }; pushOut(p, BAL.playerRadius + (y > 0 ? 0 : 0.12), arena, y);
@@ -58,7 +58,7 @@ class NavGrid {
     const seen = new Uint8Array(raw.length), st = [start]; seen[start] = 1; while (st.length) for (const k of fwd[st.pop()!]) if (!seen[k]) { seen[k] = 1; st.push(k); }
     this.isolated = raw.length - seen.reduce((x, y) => x + y, 0); raw = raw.filter((_, i) => seen[i]); g = link(raw);
     this.nodes = raw; this.at = g.at; this.back = g.back; this.from = new Int32Array(raw.length); this.q = new Int32Array(raw.length);
-    for (const k of arena.colliders) if (k.prop === 'dict' || k.prop === 'pencilcase') this.perches.push({ x: k.x, y: k.h, z: k.z });
+    for (const k of arena.colliders) if (PERCHES.has(k.prop)) this.perches.push({ x: k.x, y: k.h, z: k.z });
     for (const p of this.perches) this.itemPads.push({ x: Math.round(p.x), y: p.y, z: Math.round(p.z) });
     const open = this.nodes.map((_, i) => this.pos(i)).filter((p) => p.y === 0 && [0, 1, 2, 3, 4, 5, 6, 7].every((a) => { const q = { x: p.x + Math.cos(a * 0.785) * 0.5, z: p.z + Math.sin(a * 0.785) * 0.5 }, x = q.x, z = q.z; pushOut(q, BAL.playerRadius, arena, 0); return Math.hypot(q.x - x, q.z - z) < 1e-6; }));
     const mz = Math.round(arena.spawns[0].z + arena.spawns[1].z);
@@ -93,7 +93,7 @@ class NavGrid {
     // 平地上取看得到的最遠路徑點;階梯與天橋逐格走,避免踩空
     for (let s = 1; s < steps && c !== b; s++) {
       c = from[c]; const p = this.pos(c);
-      if (p.y !== 0 || a3.y > 0.1 || !lineClear(this.arena, a3.x, 0.3, a3.z, p.x, 0.3, p.z, BAL.playerRadius - 0.01)) break;
+      if (p.y !== 0 || a3.y > 0.1 || !walkClear(this.arena, a3.x, 0.3, a3.z, p.x, 0.3, p.z, BAL.playerRadius - 0.01)) break;
       best = p;
     }
     return best;
@@ -103,8 +103,8 @@ class NavGrid {
 }
 const navCache = new Map<string, NavGrid>();
 export function navFor(arena: Arena): NavGrid {
-  let n = navCache.get(arena.mode);
-  if (!n) navCache.set(arena.mode, (n = new NavGrid(arena)));
+  let n = navCache.get(arenaKey(arena));
+  if (!n) navCache.set(arenaKey(arena), (n = new NavGrid(arena)));
   return n;
 }
 

@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { CORS, ROOM_PATH, newCode, parseMode, parsePick } from '../api';
+import { CORS, ROOM_PATH, newCode, parseMap, parseMode, parsePick } from '../api';
 import { RoomCore, type Sock } from '../roomCore';
 
 const PORT = Number(process.env.PORT) || 8787, HOST = process.env.HOST || '0.0.0.0', DIST = resolve(process.env.DIST || 'dist');
@@ -70,7 +70,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (rooms.size >= MAX_ROOMS) for (const [c, r] of rooms) if (r.idle) { rooms.delete(c); if (rooms.size < MAX_ROOMS) break; }
     if (rooms.size >= MAX_ROOMS) return json(res, { error: 'busy' }, 503);
     let code = newCode(); while (rooms.has(code)) code = newCode();
-    await openRoom(code).init(code, mode, parsePick(b));
+    await openRoom(code).init(code, mode, parsePick(b), parseMap(b));
     return json(res, { code });
   }
   const m = path.match(ROOM_PATH);

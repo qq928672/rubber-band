@@ -1,9 +1,9 @@
-import type { Pick } from '../../../shared/config';
+import type { MapPick, Pick } from '../../../shared/config';
 
-export interface Settings { name: string; /** 單人的玩法選擇 */ pick: Pick; sens: number; assist: boolean; sfx: number; music: number; quality: 'auto' | 'low' | 'mid' | 'high'; fps: boolean; shake: boolean; leftFire: boolean; difficulty: 'easy' | 'normal' | 'hard' }
+export interface Settings { name: string; /** 單人的玩法選擇 */ pick: Pick; /** 地圖選擇 */ map: MapPick; sens: number; assist: boolean; sfx: number; music: number; quality: 'auto' | 'low' | 'mid' | 'high'; fps: boolean; shake: boolean; leftFire: boolean; /** 被追時顯示後視鏡 */ mirror: boolean; difficulty: 'easy' | 'normal' | 'hard' }
 const KEY = 'rubber-fight-settings';
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const base: Settings = { name: '', pick: 'survival', sens: 1, assist: true, sfx: 0.8, music: 0.35, quality: 'auto', fps: false, shake: !reduce, leftFire: true, difficulty: 'normal' };
+const base: Settings = { name: '', pick: 'survival', map: 'turn', sens: 1, assist: true, sfx: 0.8, music: 0.35, quality: 'auto', fps: false, shake: !reduce, leftFire: true, mirror: true, difficulty: 'normal' };
 export const settings: Settings = (() => { try { return { ...base, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>) }; } catch { return { ...base }; } })();
 export function save(): void { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* 無痕模式 */ } }
 export const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;

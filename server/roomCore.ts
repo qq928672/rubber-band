@@ -1,9 +1,9 @@
-import { BAL, BOT_NAMES, DT, MODE_INFO, SNAPSHOT_EVERY, PICKS, cleanName, drawRules, nextRules, type Difficulty, type Mode, type Pick, type Rules } from '../shared/config';
+import { BAL, BOT_NAMES, DT, MODE_INFO, SNAPSHOT_EVERY, MAP_PICKS, PICKS, cleanName, drawRules, mapFor, nextRules, type Difficulty, type MapPick, type Mode, type Pick, type Rules } from '../shared/config';
 import { Game, type ResultRow } from '../shared/sim';
 import { decodeInputs, encodeSnapshot, type ClientMsg, type RoomState, type ServerMsg } from '../shared/protocol';
 
 interface SeatRec { slot: number; name: string; token: string; ready: boolean }
-export interface Meta { code: string; mode: Mode; /** 舊房間資料沒有這兩欄 */ pick?: Pick; round?: number; seats: SeatRec[]; host: string; fillBots: boolean; difficulty: Difficulty; expires: number }
+export interface Meta { code: string; mode: Mode; /** 舊房間資料沒有這幾欄 */ pick?: Pick; round?: number; map?: MapPick; seats: SeatRec[]; host: string; fillBots: boolean; difficulty: Difficulty; expires: number }
 /** Cloudflare 與 Node(ws 套件)共通的 WebSocket 介面 */
 export interface Sock {
   binaryType: string;
@@ -58,10 +58,10 @@ export class RoomCore {
   /** 空房間已經閒置多久(毫秒);有人時為 0 */
   idleFor(now: number): number { return this.idle ? now - this.emptyAt : 0; }
 
-  async init(code: string, mode: Mode, pick: Pick = 'survival'): Promise<boolean> {
+  async init(code: string, mode: Mode, pick: Pick = 'survival', map: MapPick = 'desk'): Promise<boolean> {
     if (this.meta && this.meta.expires > Date.now()) return false;
     this.emptyAt = Date.now();
-    this.meta = { code, mode, pick, round: 0, seats: [], host: '', fillBots: mode === 'solo', difficulty: 'normal', expires: Date.now() + ROOM_TTL };
+    this.meta = { code, mode, pick, map, round: 0, seats: [], host: '', fillBots: mode === 'solo', difficulty: 'normal', expires: Date.now() + ROOM_TTL };
     await this.save();
     await this.store.alarm(this.meta.expires);
     return true;
@@ -115,7 +115,7 @@ export class RoomCore {
     let spectators = 0;
     for (const c of this.conns.values()) if (c.spectator) spectators++;
     const pick = m.pick ?? 'survival', round = m.round ?? 0, next = nextRules(pick, round);
-    return { code: m.code, mode: m.mode, rules: this.game || this.results ? this.played : next ?? 'survival', pick, next, round, status: this.status(), seats, spectators, fillBots: m.fillBots, difficulty: m.difficulty, results: this.results, canStart: this.canStart() };
+    return { code: m.code, mode: m.mode, rules: this.game || this.results ? this.played : next ?? 'survival', pick, next, round, map: m.map ?? 'desk', status: this.status(), seats, spectators, fillBots: m.fillBots, difficulty: m.difficulty, results: this.results, canStart: this.canStart() };
   }
 
   private canStart(): boolean {
@@ -171,6 +171,7 @@ export class RoomCore {
         if (!host || this.game) return;
         if (typeof m.fillBots === 'boolean' && this.meta.mode === 'ffa') this.meta.fillBots = m.fillBots;
         if (m.pick && PICKS.includes(m.pick) && m.pick !== this.meta.pick) { this.meta.pick = m.pick; this.meta.round = 0; }
+        if (m.map && MAP_PICKS.includes(m.map)) this.meta.map = m.map;
         if (m.difficulty === 'easy' || m.difficulty === 'normal' || m.difficulty === 'hard') this.meta.difficulty = m.difficulty;
         break;
       case 'lobby':
@@ -236,7 +237,7 @@ export class RoomCore {
 
   private startMsg(): ServerMsg {
     const g = this.game!;
-    return { t: 'start', mode: g.mode, rules: g.rules, names: g.players.map((p) => p.name), bots: g.players.map((p) => p.bot) };
+    return { t: 'start', mode: g.mode, rules: g.rules, map: g.arena.map, names: g.players.map((p) => p.name), bots: g.players.map((p) => p.bot) };
   }
 
   /** 房間狀態沒變就不重送 */
@@ -298,9 +299,9 @@ export class RoomCore {
       if (s) seats.push({ name: s.name, bot: false });
       else if (fill) seats.push({ name: BOT_NAMES[bot++], bot: true, difficulty: m.difficulty });
     }
-    const test = this.testSeconds, rules = (this.played = drawRules(m.pick ?? 'survival', m.round ?? 0)); m.round = (m.round ?? 0) + 1;
+    const test = this.testSeconds, map = mapFor(m.map ?? 'desk', m.round ?? 0), rules = (this.played = drawRules(m.pick ?? 'survival', m.round ?? 0)); m.round = (m.round ?? 0) + 1;
     this.results = null;
-    this.game = rules === 'bomb' || rules === 'cat' ? new Game(m.mode, seats, Math.random, rules, test || undefined) : test ? new Game(m.mode, seats, Math.random, 'timed', test) : new Game(m.mode, seats);
+    this.game = rules === 'bomb' || rules === 'cat' ? new Game(m.mode, seats, Math.random, rules, test || undefined, map) : test ? new Game(m.mode, seats, Math.random, 'timed', test, map) : new Game(m.mode, seats, Math.random, undefined, undefined, map);
     for (const s of m.seats) s.ready = false;
     void this.save();
     for (const c of this.conns.values()) if (c.joined && !c.spectator) this.send(c, { t: 'welcome', you: c.slot, token: m.seats.find((s) => s.slot === c.slot)?.token ?? '', room: this.state() });

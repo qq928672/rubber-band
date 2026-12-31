@@ -1,7 +1,7 @@
 import { BAL, BOMB, BOMB_BOTS, HIST, JAM, DT, TICK_RATE, type BombBotTuning, type Difficulty } from './config';
 import { navFor, type P3 } from './ai';
 import { reach, tagOf } from './bomb';
-import { lineClear, pushOut } from './physics';
+import { lineClear, pushOut, walkClear } from './physics';
 import type { Cmd, Game, Player } from './sim';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -67,7 +67,7 @@ export class BombBrain {
         const L = T.reaction * 0.6, ready = reach(g.arena, me, { x: s.x + q.vx * L, y: s.y, z: s.z + q.vz * L }, -0.2) >= 0, hasty = d < BOMB.passRange + 1 && rnd() < T.blunder * 0.05;
         if (me.fireCd <= 0 && this.swing <= 0 && this.heldT > T.reaction && ((ready && this.nearT > T.reaction * 0.5) || hasty)) this.swing = 3;
         // 差一點就追上時翻滾衝刺
-        if (this.dodgeT <= 0 && me.dodgeCd <= 0 && d > 2 && d < 5 && !ready && lineClear(g.arena, me.x, me.y + 0.5, me.z, s.x, s.y + 0.5, s.z, BAL.playerRadius)) { this.dodgeT = 0.5; if (rnd() < 0.12 + (T.chase * 0.5 + urge * 0.5) * 0.6) cmd.btn |= 2; }
+        if (this.dodgeT <= 0 && me.dodgeCd <= 0 && d > 2 && d < 5 && !ready && walkClear(g.arena, me.x, me.y + 0.5, me.z, s.x, s.y + 0.5, s.z, BAL.playerRadius)) { this.dodgeT = 0.5; if (rnd() < 0.12 + (T.chase * 0.5 + urge * 0.5) * 0.6) cmd.btn |= 2; }
       }
     } else if (holder && this.dodgeT <= 0 && me.dodgeCd <= 0 && me.immune <= 0) {
       const s = this.seen(holder), dx = me.x - s.x, dz = me.z - s.z, d = Math.hypot(dx, dz) || 1, facing = (-Math.sin(holder.yaw) * dx - Math.cos(holder.yaw) * dz) / d;
@@ -75,7 +75,7 @@ export class BombBrain {
         this.dodgeT = 0.35;
         if (rnd() < T.dodge * 0.55) { // 往側後方翻開,撞牆那側不選
           const side = rnd() < 0.5 ? 1 : -1; let best = 0, wd = { x: dx / d, z: dz / d };
-          for (const a of [side * 1.1, -side * 1.1, 0]) { const x = (dx * Math.cos(a) - dz * Math.sin(a)) / d, z = (dx * Math.sin(a) + dz * Math.cos(a)) / d, q = { x: me.x + x * 2.4, z: me.z + z * 2.4 }, qx = q.x, qz = q.z; pushOut(q, BAL.playerRadius, g.arena, me.y); const k = 1 - Math.hypot(q.x - qx, q.z - qz) + (lineClear(g.arena, me.x, me.y + 0.5, me.z, qx, me.y + 0.5, qz, 0.3) ? 1 : 0); if (k > best) { best = k; wd = { x, z }; } }
+          for (const a of [side * 1.1, -side * 1.1, 0]) { const x = (dx * Math.cos(a) - dz * Math.sin(a)) / d, z = (dx * Math.sin(a) + dz * Math.cos(a)) / d, q = { x: me.x + x * 2.4, z: me.z + z * 2.4 }, qx = q.x, qz = q.z; pushOut(q, BAL.playerRadius, g.arena, me.y); const k = 1 - Math.hypot(q.x - qx, q.z - qz) + (walkClear(g.arena, me.x, me.y + 0.5, me.z, qx, me.y + 0.5, qz, 0.3) ? 1 : 0); if (k > best) { best = k; wd = { x, z }; } }
           wx = wd.x; wz = wd.z; cmd.btn |= 2; this.planT = 0;
         }
       }
@@ -116,7 +116,7 @@ export class BombBrain {
     // 追到最後看見的地方卻沒人:四處找
     if (d < 1.2 && Math.hypot(q.x - me.x, q.z - me.z) > this.sight) { this.mem.delete(q.id); this.planT = 0.9; this.direct = false; this.wander(me, 6); return; }
     const lead = Math.min(0.6, d / 14) * T.chase;
-    this.goal = s; this.direct = d < 6 && Math.abs(s.y - me.y) < 0.3 && lineClear(g.arena, me.x, me.y + 0.35, me.z, s.x, s.y + 0.35, s.z, BAL.playerRadius - 0.02);
+    this.goal = s; this.direct = d < 6 && Math.abs(s.y - me.y) < 0.3 && walkClear(g.arena, me.x, me.y + 0.35, me.z, s.x, s.y + 0.35, s.z, BAL.playerRadius - 0.02);
     // 看得到就抄對方前面,看不到就沿路線繞過去
     this.way = this.direct ? { x: s.x + q.vx * lead, y: s.y, z: s.z + q.vz * lead } : this.nav.next(me, s, 4);
   }

@@ -1,5 +1,5 @@
 /** 所有音效皆以 WebAudio 即時合成,不需下載素材。 */
-type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap' | 'tock' | 'alarm' | 'pass' | 'swish' | 'fuse' | 'boom' | 'splat' | 'fog' | 'foot' | 'meow' | 'bell';
+type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap' | 'tock' | 'alarm' | 'pass' | 'swish' | 'fuse' | 'boom' | 'splat' | 'fog' | 'foot' | 'meow' | 'bell' | 'splash';
 
 export class Sfx {
   private ac: AudioContext | null = null; private master!: GainNode; private music!: GainNode; private noise!: AudioBuffer; private strings: AudioBuffer[] = [];
@@ -52,6 +52,7 @@ export class Sfx {
       case 'go': tone('triangle', 1175, 1175, 0.32, 0.5); tone('triangle', 1760, 1760, 0.32, 0.3); break;
       case 'spawn': tone('sine', 330, 880, 0.2, 0.35); break;
       case 'fall': tone('sine', 900, 110, 0.75, 0.45); break;
+      case 'splash': hiss('lowpass', 1500, 260, 0.5, 1, 0.8); hiss('bandpass', 3400, 1300, 0.34, 0.5, 0.9, 0.05); [520, 700, 430, 880].forEach((f, i) => tone('sine', f, f * 1.7, 0.09, 0.26, 0.16 + i * 0.09)); break;
       case 'drop': [1047, 1319, 1047].forEach((f, i) => tone('triangle', f, f, 0.12, 0.34, i * 0.13)); hiss('bandpass', 420, 900, 0.7, 0.22, 2.2, 0.1); break;
       case 'item': [659, 880, 1175, 1568].forEach((f, i) => tone('triangle', f, f * 1.01, 0.13, 0.32, i * 0.045)); break;
       case 'bad': tone('triangle', 392, 370, 0.16, 0.4); tone('triangle', 311, 262, 0.3, 0.4, 0.14); break;

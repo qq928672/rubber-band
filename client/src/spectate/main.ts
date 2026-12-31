@@ -18,7 +18,7 @@ import { Recorder, Replay } from './replay';
 const q = new URLSearchParams(location.search), qual = q.get('quality');
 const ui = document.getElementById('ui')!, stage = new Stage(document.getElementById('view') as HTMLCanvasElement, (qual === 'low' || qual === 'mid' ? qual : 'high') as Quality); stage.sfx = sfx; stage.seeGhost = true;
 const over = new Overlay(), screen = h('div', { className: 'c-screen' }), help = h('div', { className: 'c-keys', hidden: true }), sound = h('button', { className: 'c-sound', onclick: () => { sfx.unlock(); sfx.startMusic(); sound.hidden = true; } }, '開啟聲音');
-const exit = h('button', { className: 'c-exit', hidden: true, onclick: () => leave() }, '離開房間');
+const exit = h('button', { className: 'c-exit', hidden: true, onclick: () => { if (room) leave(); else location.href = '/'; } }, '離開房間');
 ui.append(over.root, screen, help, sound, exit, h('div', { className: 'c-net' }));
 let session: NetSession | null = null, demo: LocalSession | null = null, room: RoomClient | null = null, state: RoomState | null = null, dir: Director | null = null, replay: Replay | null = null, queue: Replay[] = [], live = false, hideUi = false, resultAt = 0; const rec = new Recorder();
 const show = (...k: Node[]) => { screen.textContent = ''; screen.append(...k); screen.hidden = false; };
@@ -30,7 +30,7 @@ function leave(): void {
   room?.close(); room = null; state = null; session = null; replay = null; queue = []; live = false; resultAt = 0; sfx.stopMusic(); document.body.style.cursor = ''; history.replaceState(null, '', '/spectate'); entry();
 }
 function entry(msg = ''): void {
-  exit.hidden = true;
+  exit.hidden = false; exit.textContent = '回首頁';
   attract(); over.root.hidden = true; help.hidden = true; const i = h('input', { className: 'code', maxLength: 4, placeholder: 'ABCD', autocomplete: 'off', spellcheck: false, ariaLabel: '房間代碼', oninput: () => { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (i.value.length === 4) enter(i.value); } }) as HTMLInputElement;
   const mk = (m: Mode) => h('button', { className: 'go', onclick: () => { sfx.unlock(); void createRoom(m).then(enter).catch(() => entry('連不上伺服器,請稍後再試。')); } }, `開${MODE_INFO[m].label}房間`);
   show(h('section', { className: 'c-entry' }, h('div', { html: LOGO }), h('div', null, h('p', null, msg || '輸入房間代碼開始轉播'), i, h('p', null, '或由大螢幕開房,讓大家掃描加入'), h('div', { className: 'acts' }, mk('ffa'), mk('duel'))))); i.focus();
@@ -41,7 +41,7 @@ function lobby(): void {
   show(h('section', { className: 'c-lobby' }, h('div', null, box, h('div', { className: 'bigcode' }, r.code), url), h('div', null, h('div', { html: LOGO }), h('h2', null, MODE_INFO[r.mode].label), h('ol', { className: 'seats' }, ...Array.from({ length: n }, (_, i) => { const s = r.seats.find((x) => x.slot === i), e = h('li', { className: s ? (s.ready ? 'ok' : '') : 'empty' }, h('i'), h('span', null, s?.name ?? '掃描加入'), h('em', null, s ? (!s.connected ? '斷線' : s.ready ? '準備好了' : '') : '')); e.style.setProperty('--c', TEAM_CSS[i]); return e; })), h('p', { className: 'note' }, r.canStart ? '全員就緒,等房主開始' : all ? '等待更多玩家' : r.mode === 'solo' ? (r.seats.length ? '在手機上按「開始」' : '用手機掃描加入') : '加入後按「準備」'))));
 }
 function enter(code: string): void {
-  room?.close(); exit.hidden = false; history.replaceState(null, '', `/spectate?room=${code}`);
+  room?.close(); exit.hidden = false; exit.textContent = '離開房間'; history.replaceState(null, '', `/spectate?room=${code}`);
   room = new RoomClient(code, 'spectator', '', {
     welcome: (_y, r) => { state = r; if (r.status === 'lobby') lobby(); else if (r.status === 'result' && !session) finish(); }, room: (r) => { const was = state?.status; state = r; if (r.status === 'result' && was !== 'result') finish(); else if (r.status === 'lobby') lobby(); },
     start: (m, names, bots, rules) => { if (session && live && session.names.join() === names.join() && session.frame.phase !== 'over') return; begin(m, names, bots, rules); },

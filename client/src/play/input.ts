@@ -11,7 +11,7 @@ interface Touch { role: 'stick' | 'look' | 'fire' | 'dodge'; x: number; y: numbe
 /** 多點觸控 + 鍵鼠輸入。每根手指以 pointerId 各自追蹤,互不干擾。 */
 export class Input {
   yaw = 0; pitch = 0; enabled = false;
-  private t = new Map<number, Touch>(); private mx = 0; private mz = 0; private keys = new Set<string>(); private mouseFire = false; private fireMin = 0; private dodgeUntil = 0; private slow = 1; private pend: { id: number; x: number; y: number } | null = null;
+  private t = new Map<number, Touch>(); /** 被 reset 清掉、但可能還按著的手指 */ private lost = new Map<number, Touch>(); private mx = 0; private mz = 0; private keys = new Set<string>(); private mouseFire = false; private fireMin = 0; private dodgeUntil = 0; private slow = 1; private pend: { id: number; x: number; y: number } | null = null;
   readonly layer: HTMLElement; private knob: HTMLElement; private base: HTMLElement; private fire: HTMLElement; private fire2: HTMLElement; private dodge: HTMLElement;
   onLock: ((locked: boolean) => void) | null = null;
 
@@ -35,11 +35,11 @@ export class Input {
   }
   private pressFire(mouse = false): void { this.fireMin = performance.now() + 36; if (mouse) this.mouseFire = true; }
   private pressDodge(): void { this.dodgeUntil = performance.now() + 60; }
-  reset(): void { this.t.clear(); this.pend = null; this.keys.clear(); this.mouseFire = false; this.mx = this.mz = 0; this.fireMin = this.dodgeUntil = 0; this.showStick(false); this.fire.classList.remove('on'); }
+  reset(): void { for (const [id, q] of this.t) this.lost.set(id, q); this.t.clear(); this.pend = null; this.keys.clear(); this.mouseFire = false; this.mx = this.mz = 0; this.fireMin = this.dodgeUntil = 0; this.showStick(false); this.fire.classList.remove('on'); }
   private showStick(on: boolean): void { this.base.classList.toggle('on', on); if (!on) { this.base.style.translate = ''; this.knob.style.translate = ''; } }
 
   private down = (e: PointerEvent): void => {
-    e.preventDefault(); if (!this.enabled) return;
+    this.lost.delete(e.pointerId); e.preventDefault(); if (!this.enabled) return;
     if (e.pointerType === 'mouse') { if (document.pointerLockElement !== this.layer) void Promise.resolve(this.layer.requestPointerLock?.()).catch(() => undefined); return; }
     try { this.layer.setPointerCapture(e.pointerId); } catch { /* 合成事件 */ }
     const el = e.target as HTMLElement; let role: Touch['role'];
@@ -69,14 +69,20 @@ export class Input {
     if (p && fresh && ![...this.t.values()].some((q) => q.role === 'stick')) this.grab(p.id, p.x, p.y);
   };
   private move = (e: PointerEvent): void => {
-    const q = this.t.get(e.pointerId); if (!q) return; e.preventDefault();
+    const q = this.t.get(e.pointerId) ?? this.regain(e); if (!q) return; e.preventDefault();
     if (q.role === 'stick') this.stick(e.clientX, e.clientY, q.ox, q.oy);
     // 按住射擊鈕的同一根拇指也能轉視角
     else if (q.role !== 'dodge') this.turn(e.clientX - q.x, e.clientY - q.y);
     q.x = e.clientX; q.y = e.clientY;
   };
+  /** 失去焦點又回來時手指沒放開:接回原本的搖桿;射擊鈕只接回轉視角,避免誤射 */
+  private regain(e: PointerEvent): Touch | undefined {
+    const q = this.lost.get(e.pointerId); if (!q || !this.enabled) return undefined; this.lost.delete(e.pointerId);
+    if (q.role !== 'stick') this.t.set(e.pointerId, { ...q, role: 'look', x: e.clientX, y: e.clientY }); else if (![...this.t.values()].some((o) => o.role === 'stick')) this.grab(e.pointerId, q.ox, q.oy);
+    return this.t.get(e.pointerId);
+  }
   private up = (e: PointerEvent): void => {
-    if (this.pend?.id === e.pointerId) this.pend = null; this.drop(e.pointerId);
+    this.lost.delete(e.pointerId); if (this.pend?.id === e.pointerId) this.pend = null; this.drop(e.pointerId);
   };
   private stick(x: number, y: number, ox: number, oy: number): void {
     const R = 46, dx = x - ox, dy = y - oy, l = Math.hypot(dx, dy), k = l > R ? R / l : 1; this.knob.style.translate = `${dx * k}px ${dy * k}px`;

@@ -1,16 +1,24 @@
-import { BAL, ITEMS, ITEM_INFO } from '../../../shared/config';
+import { BAL, BOMB, ITEMS, ITEM_INFO } from '../../../shared/config';
 import type { GameEvent } from '../../../shared/sim';
 import { living, type Frame, type Session } from '../net/session';
 import { clockText, h } from '../ui';
+import { heat } from '../view/bombFx';
 import { ITEM_COLOR, TEAM_CSS, css } from '../view/palette';
 
 const LOOP = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 13c-3 6 1 13 8 16s17 3 18-4-6-10-13-14S11 7 8 13Z" fill="none" stroke="currentColor" stroke-width="3.6"/></svg>';
 const DASH = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 14h12M4 21h10M9 28h9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="m22 10 11 10-11 10" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+export const PALM = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M12.5 22.5V11.2a2.3 2.3 0 0 1 4.6 0V8.3a2.3 2.3 0 0 1 4.6 0v2a2.3 2.3 0 0 1 4.6 0v3.6a2.2 2.2 0 0 1 4.4 0v10.6c0 6.4-4 10.3-9.4 10.3-4.6 0-7.2-2-9.6-6.2l-3.9-6.9c-1.4-2.6 1.7-4.4 3.4-2.3Z" fill="currentColor"/></svg>';
+export const BOMB_ICON = '<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="18" cy="24" r="12.5" fill="currentColor"/><path d="m24 11 4 3.4 M27 12c1.500-4 5-1.500 6.500-5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>';
+/** 剩餘生命:小圓點 */
+export const pips = (n: number): HTMLElement => h('u', { className: 'pips', ariaLabel: `剩 ${n} 命` }, ...Array.from({ length: BOMB.lives }, (_, i) => h('i', { className: i < n ? 'on' : '' })));
+
 export class Hud {
   readonly root: HTMLElement; readonly corner: HTMLElement; readonly base: HTMLElement; readonly knob: HTMLElement; readonly fire: HTMLElement; readonly fire2: HTMLElement; readonly dodge: HTMLElement; readonly menu: HTMLElement;
   private time = h('div', { className: 'time' }); private rank = h('div', { className: 'rank' }); private feed = h('div', { className: 'feed' }); private hpN = h('b'); private hpF = h('i'); private ping = h('span', { className: 'ping' }); private ring: SVGCircleElement; private cross: HTMLElement; private mark = h('div', { className: 'mark' }); private hurt = h('div', { className: 'hurt' }); private dirs = h('div', { className: 'dirs' }); private big = h('div', { className: 'big' }); private down = h('div', { className: 'down' }); private hpWrap: HTMLElement; private net = h('div', { className: 'net' });
-  private rows: { e: HTMLElement; s: HTMLElement; n: HTMLElement }[] = []; private key = ''; private lastT = ''; private lastHp = -1; private lastFull = false; private killer = -1; private bigT = 0; private foe = h('div', { className: 'foe' }, h('i')); private surv = true;
+  private rows: { e: HTMLElement; s: HTMLElement; n: HTMLElement }[] = []; private key = ''; private lastT = ''; private lastHp = -1; private lastFull = false; private killer = -1; private bigT = 0; private foe = h('div', { className: 'foe' }, h('i')); private surv = true; private bomb = false; private bkey = ''; private warn = h('div', { className: 'warn' }, h('b', null, '你持有炸彈!'), h('strong')); private glow = h('div', { className: 'glow' }); private near = false; private beat = 0; private lastLeft = 0;
+  /** 有人在拍得到的範圍內(準星與傳遞鍵提示) */
+  inReach = false;
   /** 出局後的操作(單人模式可直接重來) */
   readonly after = h('div', { className: 'after' }); readonly watch = h('div', { className: 'watch' });
 
@@ -24,38 +32,49 @@ export class Hud {
     this.fire = h('div', { className: 'btn fire', html: `<u></u>${LOOP}` }); this.fire2 = h('div', { className: 'btn fire2', html: `<u></u>${LOOP}` }); this.dodge = h('div', { className: 'btn dodge', html: `<u></u>${DASH}` }); this.menu = h('button', { className: 'pause', ariaLabel: '暫停選單', html: '<i></i><i></i>' });
     this.hpWrap = h('div', { className: 'hp' }, this.hpN, h('div', null, this.hpF));
     this.corner = h('div', { className: 'tr' }, this.ping, this.menu);
-    this.root = h('div', { className: 'hud', hidden: true }, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, this.corner);
+    this.root = h('div', { className: 'hud', hidden: true }, this.glow, this.hurt, h('div', { className: 'touch' }, this.base, this.fire, this.fire2, this.dodge), this.cross, this.mark, this.dirs, this.time, this.rank, this.marks, this.toast, this.fxs, this.warn, this.feed, this.hpWrap, this.down, this.foe, this.watch, this.after, this.big, this.net, this.corner);
   }
   get killerId(): number { return this.killer; }
   get touch(): HTMLElement { return this.root.querySelector('.touch')!; }
 
   start(s: Session): void {
-    this.surv = s.rules === 'survival'; this.after.textContent = ''; this.watch.textContent = ''; this.down.dataset.x = '';
+    this.surv = s.rules === 'survival'; this.bomb = s.rules === 'bomb'; this.bkey = ''; this.near = this.inReach = false; this.lastLeft = 0; this.root.classList.toggle('bm', this.bomb); this.root.classList.remove('held', 'reach', 'alarm');
+    for (const b of [this.fire, this.fire2]) { const i = b.querySelector('svg')!; i.outerHTML = this.bomb ? PALM : LOOP; }
+    this.after.textContent = ''; this.watch.textContent = ''; this.down.dataset.x = '';
     this.rank.textContent = ''; this.feed.textContent = ''; this.big.textContent = ''; this.key = ''; this.lastT = ''; this.lastHp = -1; this.killer = -1; this.root.classList.remove('bell');
     this.rows = s.names.map((n, i) => { const sc = h('b', null, '0'), nm = h('span', null, n), e = h('div', { className: i === s.me ? 'me' : '' }, h('i'), nm, sc); e.style.setProperty('--c', TEAM_CSS[i]); this.rank.append(e); return { e, s: sc, n: nm }; });
     this.root.style.setProperty('--me', TEAM_CSS[s.me] ?? '#fff');
   }
-  update(dt: number, f: Frame, s: Session, onTarget: number, ping: number | null, fps: number | null): void {
+  update(dt: number, f: Frame, s: Session, onTarget: number, ping: number | null, info: string): void {
     const me = f.players[s.me], left = living(f), t = this.surv ? String(left.length) : clockText(f.time); if (t !== this.lastT) { this.lastT = t; this.time.textContent = ''; if (this.surv) this.time.append(h('small', null, '剩'), t, h('small', null, '人')); else this.time.textContent = t; }
     const key = f.players.map((p) => `${p.score},${p.damage},${p.connected},${p.alive}`).join('|');
     if (key !== this.key) {
-      this.key = key; const gone = (p: { alive: boolean; respawn: number }) => this.surv && !p.alive && p.respawn <= 0, o = [...f.players].sort((a, b) => Number(gone(a)) - Number(gone(b)) || b.score - a.score || b.damage - a.damage || a.id - b.id);
-      o.forEach((p, i) => { const r = this.rows[p.id]; r.e.style.translate = `0 ${(i - p.id) * 100}%`; r.s.textContent = String(p.score); r.e.classList.toggle('off', !p.connected); r.e.classList.toggle('out', gone(p)); });
+      this.key = key; const gone = (p: { alive: boolean; respawn: number }) => (this.surv || this.bomb) && !p.alive && p.respawn <= 0, o = [...f.players].sort((a, b) => Number(gone(a)) - Number(gone(b)) || b.score - a.score || b.damage - a.damage || a.id - b.id);
+      o.forEach((p, i) => { const r = this.rows[p.id]; r.e.style.translate = `0 ${(i - p.id) * 100}%`; if (!this.bomb) r.s.textContent = String(p.score); r.e.classList.toggle('off', !p.connected); r.e.classList.toggle('out', gone(p)); });
     }
-    this.effects(s); if (this.toastT > 0 && (this.toastT -= dt) <= 0) this.toast.classList.remove('on');
-    if (me.hp !== this.lastHp) { this.lastHp = me.hp; this.hpN.textContent = String(me.hp); this.hpF.style.scale = `${me.hp / BAL.maxHp} 1`; this.hpWrap.classList.toggle('low', me.hp <= 30 && me.alive); }
+    if (this.bomb) this.bombUi(dt, f, s); this.effects(s); if (this.toastT > 0 && (this.toastT -= dt) <= 0) this.toast.classList.remove('on');
+    if (me.hp !== this.lastHp && !this.bomb) { this.lastHp = me.hp; this.hpN.textContent = String(me.hp); this.hpF.style.scale = `${me.hp / BAL.maxHp} 1`; this.hpWrap.classList.toggle('low', me.hp <= 30 && me.alive); }
     const c = me.alive && s.self.charging ? s.self.charge : 0; this.ring.style.strokeDashoffset = String(100 - c * 100); this.cross.classList.toggle('charging', c > 0 || s.self.charging); this.cross.classList.toggle('aim', onTarget >= 0); this.cross.style.opacity = me.alive && !me.falling ? '' : '0';
     this.fire.style.setProperty('--v', String(c)); this.fire2.style.setProperty('--v', String(c)); const full = c >= 1; if (full !== this.lastFull) { this.lastFull = full; this.cross.classList.toggle('full', full); this.fire.classList.toggle('full', full); }
     this.dodge.style.setProperty('--v', String(1 - s.self.dodgeCd / BAL.dodgeCooldown)); this.dodge.classList.toggle('ready', s.self.dodgeCd <= 0);
-    const dead = !me.alive && f.phase !== 'over'; this.down.classList.toggle('on', dead);
+    const dead = !me.alive && f.phase !== 'over'; if (this.bomb) { this.cross.classList.toggle('aim', this.inReach && s.self.bomb); if (s.self.stun > 0) this.cross.style.opacity = '0'; } this.down.classList.toggle('on', dead);
     if (dead) this.downText(me.respawn, f);
     // 最後對決:指出對手方位,避免兩人找不到彼此
     const op = this.surv && me.alive && left.length === 2 ? left.find((p) => p.id !== s.me && !p.ghost) : undefined; this.foe.classList.toggle('on', !!op && f.phase !== 'countdown');
     if (op) { const a = Math.atan2(-(op.x - me.x), -(op.z - me.z)) - me.yaw; this.foe.style.rotate = `${-a * 57.2958}deg`; this.foe.style.setProperty('--c', TEAM_CSS[op.id]); }
-    this.ping.textContent = [fps !== null ? `${fps} FPS` : '', ping !== null ? `${Math.round(ping)} ms` : ''].filter(Boolean).join('  '); this.ping.classList.toggle('bad', (ping ?? 0) > 160);
+    const pt = info || (ping !== null ? `${Math.round(ping)} ms` : ''); if (this.ping.textContent !== pt) this.ping.textContent = pt; this.ping.classList.toggle('bad', (ping ?? 0) > 160);
     if (this.bigT > 0 && (this.bigT -= dt) <= 0) this.big.textContent = '';
   }
-  private downText(respawn: number, f: Frame): void { const k = f.players[this.killer], a = this.surv ? `第 ${living(f).length + 1} 名` : String(Math.max(1, Math.ceil(respawn))); const x = `${this.killer}|${a}`; if (this.down.dataset.x === x) return; this.down.dataset.x = x; this.down.textContent = ''; const n = h('b', { className: this.surv ? 'txt' : '' }, a); this.down.append(n); if (k) { const s = h('span', null, k.name); s.style.color = TEAM_CSS[k.id]; this.down.append(h('p', null, '被 ', s, ' 擊倒')); } }
+  private downText(respawn: number, f: Frame): void { const k = f.players[this.killer], a = this.surv || this.bomb ? `第 ${living(f).length + 1} 名` : String(Math.max(1, Math.ceil(respawn))); const x = `${this.killer}|${a}`; if (this.down.dataset.x === x) return; this.down.dataset.x = x; this.down.textContent = ''; const n = h('b', { className: this.surv || this.bomb ? 'txt' : '' }, a); this.down.append(n); if (k) { const s = h('span', null, k.name); s.style.color = TEAM_CSS[k.id]; this.down.append(h('p', null, '被 ', s, ' 擊倒')); } }
+  /** 炸彈傳遞:警示、倒數、生命 */
+  private bombUi(dt: number, f: Frame, s: Session): void {
+    const b = f.bomb!, held = b.holder === s.me, H = heat(b.left), n = b.left >= 0 ? Math.ceil(b.left - 1e-3) : 0;
+    this.root.classList.toggle('held', held); this.root.classList.toggle('alarm', held && H.alarm); if (this.inReach !== this.near) { this.near = this.inReach; this.root.classList.toggle('reach', this.near); }
+    this.beat = (this.beat + dt * H.hz) % 1; this.glow.style.opacity = held ? String((0.35 + 0.65 * H.k) * (0.6 + 0.4 * (0.5 + 0.5 * Math.cos(this.beat * 6.283)))) : '0';
+    if (held && n !== this.lastLeft) { const e = this.warn.lastElementChild as HTMLElement; e.textContent = n > 0 ? String(n) : ''; if (n > 0) { e.style.animation = 'none'; void e.offsetWidth; e.style.animation = ''; navigator.vibrate?.(H.alarm ? 40 : 18); } } this.lastLeft = held ? n : 0; if (!held && this.warn.lastElementChild!.textContent) this.warn.lastElementChild!.textContent = '';
+    const key = `${b.lives.join()}|${b.holder}`; if (key === this.bkey) return; this.bkey = key;
+    this.rows.forEach((r, i) => { r.s.textContent = ''; r.s.append(pips(b.lives[i])); r.e.classList.toggle('hot', i === b.holder); }); const mine = pips(b.lives[s.me]); this.hpN.textContent = ''; this.hpN.append(mine);
+  }
   /** 自己身上的道具效果與剩餘時間 */
   private effects(s: Session): void {
     const x = s.self, ammo = x.ammo === 1 ? 'triple' : x.ammo === 2 ? 'giant' : 'bouncy', max = x.ammo === 1 ? ITEMS.tripleShots : x.ammo === 2 ? ITEMS.giantShots : ITEMS.bouncyShots;
@@ -88,6 +107,11 @@ export class Hud {
       else if (me?.alive && e.g === 'glue' && !me.shield) this.say('被黏住了', 'item', 1.3, `${who} 用了強力膠`);
       else if (e.o === meId) this.say('換座位', 'item', 1.3, `${who} 和你互換位置`);
       else this.tell(`${who} 拿到 ${ITEM_INFO[e.g].name}`, TEAM_CSS[e.v]);
+    }
+    if (e.e === 'give' || e.e === 'pass' || e.e === 'boom') {
+      const nm = (i: number) => { const s = h('span', null, f.players[i]?.name ?? ''); s.style.color = TEAM_CSS[i]; return s; };
+      if (e.e !== 'give') { const r = h('div', { className: e.v === meId || (e.e === 'pass' && e.f === meId) ? 'mine' : '' }, e.e === 'pass' ? nm(e.f) : '', h('em', { className: 'bi', html: e.e === 'pass' ? PALM : BOMB_ICON }), nm(e.v)); this.feed.prepend(r); while (this.feed.children.length > 3) this.feed.lastChild!.remove(); setTimeout(() => r.remove(), 4200); }
+      if (e.e === 'pass' && e.f === meId) this.say('傳出去了', 'item', 0.9, `給 ${f.players[e.v].name}`); else if (e.e === 'boom' && e.v === meId) this.say(e.l > 0 ? `剩 ${e.l} 命` : '出局', 'item', 1.6); else if (e.e === 'boom') this.tell(`${f.players[e.v].name} 被炸飛`, TEAM_CSS[e.v]);
     }
     if (e.e === 'ko') {
       if (e.v === meId) this.killer = e.k; const nm = (i: number) => { const s = h('span', null, f.players[i]?.name ?? ''); s.style.color = TEAM_CSS[i]; return s; };

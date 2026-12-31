@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { CORS, ROOM_PATH, newCode, parseMode } from '../api';
+import { CORS, ROOM_PATH, newCode, parseMode, parsePick } from '../api';
 import { RoomCore, type Sock } from '../roomCore';
 
 const PORT = Number(process.env.PORT) || 8787, HOST = process.env.HOST || '0.0.0.0', DIST = resolve(process.env.DIST || 'dist');
@@ -33,9 +33,13 @@ function openRoom(code: string): RoomCore {
     save: async () => undefined,
     clear: async () => { clearTimeout(timer); rooms.delete(code); },
     alarm: async (at) => { clearTimeout(timer); timer = setTimeout(() => void room.alarm(), Math.max(1000, at - Date.now())); timer.unref(); },
-  }, null, TEST);
+  }, null, TEST, process.env.DEV_TOOLS === '1');
   rooms.set(code, room); return room;
 }
+
+/** 沒有人的房間 5 分鐘後回收,不用等到 2 小時的期限 */
+const IDLE_ROOM = 5 * 60_000;
+setInterval(() => { const now = Date.now(); for (const r of rooms.values()) if (r.idleFor(now) > IDLE_ROOM) void r.alarm(); }, 60_000).unref();
 
 const json = (res: ServerResponse, v: unknown, status = 200) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); res.end(JSON.stringify(v)); };
 async function body(req: IncomingMessage): Promise<unknown> {
@@ -60,13 +64,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return; }
   if (path === '/api/info') return json(res, { lanOrigin: process.env.LAN_ORIGIN || null });
   if (path === '/api/rooms' && req.method === 'POST') {
-    const mode = parseMode(await body(req));
+    const b = await body(req), mode = parseMode(b);
     if (!mode) return json(res, { error: 'bad mode' }, 400);
     // 房間數到上限時,先回收沒有人的房間
     if (rooms.size >= MAX_ROOMS) for (const [c, r] of rooms) if (r.idle) { rooms.delete(c); if (rooms.size < MAX_ROOMS) break; }
     if (rooms.size >= MAX_ROOMS) return json(res, { error: 'busy' }, 503);
     let code = newCode(); while (rooms.has(code)) code = newCode();
-    await openRoom(code).init(code, mode);
+    await openRoom(code).init(code, mode, parsePick(b));
     return json(res, { code });
   }
   const m = path.match(ROOM_PATH);

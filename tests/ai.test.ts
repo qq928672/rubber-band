@@ -27,4 +27,20 @@ describe('AI', () => {
     expect(high).toBeGreaterThan(600); expect(agg.bank).toBeGreaterThan(0); expect(agg.evade).toBeGreaterThan(0); expect(maxBands).toBeLessThan(40);
     expect(Math.max(...taken) / Math.min(...taken)).toBeLessThan(2.2);
   });
+
+  it('不會長時間卡在同一處:天橋、階梯、高台都會自己離開', () => {
+    const stuck: string[] = []; let high = 0;
+    for (const mode of ['solo', 'duel'] as const) for (let m = 0; m < 12; m++) {
+      const n = mode === 'duel' ? 2 : 4, g = new Game(mode, Array.from({ length: n }, () => ({ name: '', bot: true })), rng(500 + m)), at = g.players.map((p) => ({ x: p.x, z: p.z, t: 0 }));
+      for (let t = 0; t < 60 * 120 && g.phase !== 'over'; t++) {
+        g.step(); g.drain();
+        g.players.forEach((p, i) => {
+          const a = at[i]; if (!p.alive || g.frozen || Math.hypot(p.x - a.x, p.z - a.z) > 1.4) { at[i] = { x: p.x, z: p.z, t: 0 }; return; }
+          if (p.y > 2.7) high++;
+          if (++a.t === 60 * 6) stuck.push(`${mode} 第 ${m} 場 AI${i} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`);
+        });
+      }
+    }
+    expect(stuck).toEqual([]); expect(high).toBeGreaterThan(300);
+  });
 });

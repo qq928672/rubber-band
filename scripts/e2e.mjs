@@ -7,11 +7,11 @@ import { launch, phone, click, sleep, autopilot } from './browser.mjs';
 const BASE = process.env.BASE ?? 'http://localhost:8787', mode = process.argv[2] ?? 'ffa', N = mode === 'duel' ? 2 : 4, OUT = 'tests/out'; mkdirSync(OUT, { recursive: true });
 let fail = 0; const ok = (c, m) => { console.log(`${c ? '  ✓' : '  ✗'} ${m}`); if (!c) fail++; };
 const b = await launch(), until = (p, f, what, ms = 12000, ...a) => p.waitForFunction(f, { timeout: ms, polling: 50 }, ...a).catch(() => { throw new Error('逾時:' + what); });
-const has = (p, t) => until(p, (t) => [...document.querySelectorAll('button')].some((x) => x.textContent === t && !x.disabled), `按鈕 ${t}`, 12000, t);
+const has = (p, t) => until(p, (t) => [...document.querySelectorAll('button')].some((x) => (x.textContent === t || x.ariaLabel === t) && !x.disabled), `按鈕 ${t}`, 12000, t);
 const pct = (l, q) => { const s = [...l].sort((x, y) => x - y); return s[Math.floor(s.length * q)] ?? 0; };
 try {
   console.log(mode === 'duel' ? '雙人對戰' : '四人混戰');
-  const host = await phone(b, `${BASE}/play`, { dpr: 1 }); await has(host, '四人混戰'); await host.type('input', '玩家一'); await click(host, mode === 'duel' ? '雙人對戰' : '四人混戰'); await until(host, () => __rf.state?.code, '建房'); const code = await host.evaluate(() => __rf.state.code); ok(true, `由介面建立房間 ${code}`);
+  const host = await phone(b, `${BASE}/play`, { dpr: 1 }); await has(host, '四人混戰'); await click(host, mode === 'duel' ? '雙人對戰' : '四人混戰'); await host.type('input', '玩家一'); await click(host, '開房間'); await until(host, () => __rf.state?.code, '建房'); const code = await host.evaluate(() => __rf.state.code); ok(true, `由介面建立房間 ${code}`);
   const rest = await Promise.all(Array.from({ length: N - 1 }, async (_, i) => { const p = await phone(b, `${BASE}/play?room=${code}`, { dpr: 1 }); await has(p, '加入'); await p.type('input', `玩家${'二三四'[i]}`); await click(p, '加入'); await until(p, () => __rf.state?.code, '加入'); return p; }));
   const ps = [host, ...rest], tv = await phone(b, `${BASE}/spectate?room=${code}`, { w: 1280, h: 720, dpr: 1, touch: false }), all = [...ps, tv]; await until(tv, (n) => __cast.state?.seats.length === n, '觀戰', 12000, N);
   ok(await tv.evaluate((n) => __cast.state.seats.length === n && __cast.state.spectators === 1, N), '觀戰端不占名額'); await tv.screenshot({ path: `${OUT}/e-lobby.png` });

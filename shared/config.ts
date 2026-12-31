@@ -5,8 +5,8 @@ export const DT = 1 / TICK_RATE;
 export const SNAPSHOT_EVERY = 2;
 
 export type Mode = 'solo' | 'duel' | 'ffa';
-/** survival = 不限時、最後存活者獲勝;timed = 120 秒計分、可重生 */
-export type Rules = 'survival' | 'timed';
+/** survival = 不限時、最後存活者獲勝;timed = 120 秒計分、可重生;bomb = 炸彈傳遞 */
+export type Rules = 'survival' | 'timed' | 'bomb';
 export const DEFAULT_RULES: Rules = 'survival';
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -132,6 +132,73 @@ export const MODE_INFO: Record<Mode, { label: string; seats: number; humans: num
   duel: { label: '雙人對戰', seats: 2, humans: 2 },
   ffa: { label: '四人混戰', seats: 4, humans: 4 },
 };
+
+/** 炸彈傳遞的所有參數 */
+export const BOMB = {
+  /** 整場時間與每人生命 */
+  matchSeconds: 120, lives: 3,
+  /** 每輪引信長度(隨機),以及最後幾秒才公開倒數 */
+  fuseMin: 10, fuseMax: 20, revealSeconds: 5,
+  /** 最後幾秒進入緊急警示 */
+  alarmSeconds: 2,
+  /** 傳出後多久不能再接到 */
+  immuneSeconds: 1.5,
+  /** 拍擊距離(兩人中心)、左右各幾弧度內算面向對方、可接受的高低差 */
+  passRange: 2.1, passAngle: 1.0, passHeight: 1.3,
+  /** 拍擊動作冷卻,以及揮出後持續判定的時間 */
+  passCooldown: 0.45, passWindow: 0.15,
+  /** 持有者跑得稍快,否則空曠處永遠追不到人 */
+  holderSpeed: 1.12,
+  /** 開場與每輪之間的停頓 */
+  firstDelay: 0.8, gapSeconds: 0.4,
+  /** 爆炸後倒地暈眩(動畫)多久、被炸飛的水平與向上速度 */
+  boomSeconds: 2.6, blastSpeed: 9, blastUp: 8.5,
+  /** 持有者離線超過幾秒就收回炸彈重新抽選,不扣命 */
+  offlineSeconds: 2,
+  /** 特效強度(粒子數量與亮度倍率)與本模式音效音量 */
+  fx: 1, volume: 1,
+};
+/** 炸彈傳遞的隨機干擾事件 */
+export type JamKind = 'ink' | 'fog';
+export const JAM = {
+  /** 開打後幾秒內不觸發、之後每隔幾秒一次(隨機)、抽到墨水的機率(其餘為煙霧) */
+  first: 5, everyMin: 15, everyMax: 25, inkChance: 0.5,
+  inkMin: 3, inkMax: 4, fogMin: 4, fogMax: 5,
+  /** 墨水遮住畫面的比例(每次隨機) */
+  inkCoverMin: 0.4, inkCoverMax: 0.6,
+  /** 手機煙霧:幾公尺內清楚、幾公尺外幾乎看不見、最濃時的程度 */
+  fogNear: 2.5, fogFar: 11.5, fogDensity: 0.96,
+  /** 大螢幕煙霧濃度倍率 */
+  castFog: 0.6,
+  fogIn: 0.9, fogOut: 1.3,
+  /** AI 受干擾時看得到的距離、位置判斷誤差(公尺)、轉身變慢;超出視線只能靠滴答聲聽個大概 */
+  botInkSight: 4.5, botInkError: 1.1, botFogSight: 5.5, botFogError: 0.9, botTurn: 0.7, botHear: 9, botHearError: 2.2,
+};
+export interface BombBotTuning {
+  /** 看到變化到反應的延遲、決策間隔(秒) */
+  reaction: number; think: number; turnSpeed: number;
+  /** 追逐積極程度 0~1:影響衝刺、換目標與停頓 */
+  chase: number;
+  /** 沒面向好就出手、或一時走錯方向的機率 */
+  blunder: number;
+  /** 被逼近時閃避的機率 */
+  dodge: number;
+}
+export const BOMB_BOTS: Record<Difficulty, BombBotTuning> = {
+  easy: { reaction: 0.42, think: 0.34, turnSpeed: 4, chase: 0.35, blunder: 0.24, dodge: 0.25 },
+  normal: { reaction: 0.28, think: 0.24, turnSpeed: 5.5, chase: 0.65, blunder: 0.12, dodge: 0.5 },
+  hard: { reaction: 0.2, think: 0.17, turnSpeed: 7, chase: 0.95, blunder: 0.05, dodge: 0.72 },
+};
+export const RULES_LABEL: Record<Rules, string> = { survival: '一般模式', timed: '一般模式', bomb: '炸彈傳遞' };
+/** 房間的玩法選擇:指定一種、每局隨機,或所有玩法輪流各玩一遍 */
+export type Pick = 'survival' | 'bomb' | 'random' | 'each';
+export const PLAYLIST: ('survival' | 'bomb')[] = ['survival', 'bomb'];
+export const PICK_LABEL: Record<Pick, string> = { survival: '一般', bomb: '炸彈', random: '隨機', each: '各玩一遍' };
+export const PICK_NOTE: Record<Pick, string> = { survival: '用彈弓互射,只有一條命,活到最後', bomb: '拍人把炸彈傳出去,爆炸時在誰手上就少一命', random: '每局開打時才揭曉玩法', each: '一般、炸彈各一局' };
+export const PICKS = Object.keys(PICK_LABEL) as Pick[];
+/** 第 round 局(從 0 起)的玩法;隨機的回傳 null,開打時才決定 */
+export const nextRules = (p: Pick, round: number): Rules | null => (p === 'random' ? null : p === 'each' ? PLAYLIST[round % PLAYLIST.length] : p);
+export const drawRules = (p: Pick, round: number, rand: () => number = Math.random): Rules => nextRules(p, round) ?? PLAYLIST[Math.floor(rand() * PLAYLIST.length)];
 
 export const BOT_NAMES = ['阿原', '小尺', '擦擦', '鉛鉛'];
 export const NAME_MAX = 8;

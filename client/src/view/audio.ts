@@ -1,5 +1,5 @@
 /** 所有音效皆以 WebAudio 即時合成,不需下載素材。 */
-type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap';
+type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap' | 'tock' | 'alarm' | 'pass' | 'swish' | 'fuse' | 'boom' | 'splat' | 'fog' | 'foot';
 
 export class Sfx {
   private ac: AudioContext | null = null; private master!: GainNode; private music!: GainNode; private noise!: AudioBuffer; private strings: AudioBuffer[] = [];
@@ -57,6 +57,15 @@ export class Sfx {
       case 'bad': tone('triangle', 392, 370, 0.16, 0.4); tone('triangle', 311, 262, 0.3, 0.4, 0.14); break;
       case 'block': tone('sine', 1900, 1500, 0.16, 0.5); tone('sine', 2850, 2600, 0.1, 0.25); hiss('highpass', 4200, 3000, 0.05, 0.4); break;
       case 'swap': hiss('bandpass', 700, 3000, 0.16, 0.6, 1.6); hiss('bandpass', 3000, 700, 0.18, 0.6, 1.6, 0.14); tone('sine', 520, 1040, 0.14, 0.3); tone('sine', 1040, 520, 0.16, 0.3, 0.14); break;
+      case 'tock': tone('sine', 210, 120, 0.07, 0.9); tone('triangle', 620, 420, 0.03, 0.35); hiss('bandpass', 1500, 900, 0.02, 0.4, 1.2); break;
+      case 'alarm': tone('square', 988, 988, 0.09, 0.2); tone('square', 740, 740, 0.1, 0.2, 0.11); break;
+      case 'pass': hiss('bandpass', 1800, 900, 0.05, 0.9, 0.8); tone('triangle', 1175, 1568, 0.09, 0.5); tone('triangle', 1760, 2349, 0.13, 0.35, 0.05); tone('sine', 210, 110, 0.09, 0.6); break;
+      case 'swish': hiss('bandpass', 700, 2200, 0.13, 0.6, 1.3); break;
+      case 'fuse': hiss('highpass', 3200, 6500, 0.4, 0.4, 0.8); tone('triangle', 494, 466, 0.12, 0.3); tone('triangle', 370, 349, 0.2, 0.3, 0.12); break;
+      case 'boom': tone('sine', 150, 28, 0.6, 1.2); hiss('lowpass', 3200, 90, 0.75, 1.2, 0.7); hiss('bandpass', 900, 240, 0.3, 0.7, 0.8, 0.03); tone('triangle', 240, 60, 0.25, 0.6); tone('sine', 1500, 500, 0.5, 0.14, 0.28); break;
+      case 'splat': hiss('lowpass', 1500, 260, 0.16, 1.2, 1.4); tone('sine', 420, 90, 0.12, 0.7); hiss('bandpass', 700, 1900, 0.09, 0.6, 3, 0.03); [0.16, 0.25, 0.37, 0.56].forEach((d, i) => tone('sine', 520 + i * 90, 880 + i * 120, 0.045, 0.22 - i * 0.035, d)); break;
+      case 'fog': hiss('lowpass', 260, 1100, 1.1, 0.75, 0.6); hiss('bandpass', 1900, 700, 1.4, 0.24, 0.7, 0.25); break;
+      case 'foot': hiss('lowpass', 620, 220, 0.05, 0.55); tone('sine', 140, 84, 0.05, 0.4); break;
       case 'ui': tone('triangle', 700, 940, 0.05, 0.25); break;
     }
   }

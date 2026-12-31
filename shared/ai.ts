@@ -47,7 +47,7 @@ class NavGrid {
           const near = (a: number, b: number) => at[b * this.w + a].some((k) => ns[k].y - n.y <= BAL.stepUp && n.y - ns[k].y <= BAL.stepUp);
           // 斜走時兩側都要可走,避免切過轉角
           if (dx && dz && (!near(cx + dx, cz) || !near(cx, cz + dz))) continue;
-          for (const k of at[(cz + dz) * this.w + cx + dx]) { const up = ns[k].y - n.y; if (up <= BAL.stepUp && (up >= -BAL.stepUp || (!(dx && dz) && up > -3.3))) back[k].push(i); }
+          for (const k of at[(cz + dz) * this.w + cx + dx]) { const up = ns[k].y - n.y; if (dx && dz && up) continue; /* 斜角上下階會踩到旁邊較低的一階而卡住 */ if (up <= BAL.stepUp && up > -3.3) back[k].push(i); }
         }
       });
       return { at, back };
@@ -132,6 +132,7 @@ export class BotBrain {
   private threatSeen = new Map<number, number>();
   private dodgeAt = -1; private dodgeDir = { x: 0, z: 0 };
   private stuckT = 0; private unstickT = 0; private coverT = 0; private braveT = 0; private perchT = 4; private perch: P3 | null = null; private sees = false;
+  private dest: P3 | null = null; private along: { x: number; z: number } | null = null; private anchor = { x: 0, z: 0 }; private idleT = 0; private roam: P3 = { x: 0, y: 0, z: 0 }; private roamT = 0;
   mode: 'fight' | 'cover' | 'hunt' = 'hunt';
   private g: Game; private id: number;
 
@@ -143,17 +144,19 @@ export class BotBrain {
   think(): Cmd {
     const g = this.g, me = g.players[this.id], rnd = g.rand;
     const cmd: Cmd = { seq: ++this.seq, mx: 0, mz: 0, yaw: me.yaw, pitch: me.pitch, btn: 0 };
-    if (!me.alive || me.falling || g.frozen) { this.aiming = false; this.thinkT = 0; this.wantYaw = me.yaw; this.dodgeAt = -1; return cmd; }
+    if (!me.alive || me.falling || g.frozen) { this.aiming = false; this.thinkT = 0; this.idleT = 0; this.wantYaw = me.yaw; this.dodgeAt = -1; return cmd; }
 
     this.switchT -= DT; this.restT -= DT; this.strafeT -= DT; this.thinkT -= DT;
-    this.unstickT -= DT; this.coverT -= DT; this.braveT -= DT; this.perchT -= DT;
+    this.unstickT -= DT; this.coverT -= DT; this.braveT -= DT; this.perchT -= DT; this.roamT -= DT;
     if (this.thinkT <= 0) { this.thinkT = this.t.think * (0.8 + rnd() * 0.5); this.decide(me); }
     this.watchBands(me);
 
     // 移動:朝路徑點走,交戰時側移
     let wx = this.way.x - me.x, wz = this.way.z - me.z;
-    const d = Math.hypot(wx, wz);
-    if (d < 0.5) { wx = wz = 0; } else { wx /= d; wz /= d; }
+    let d = Math.hypot(wx, wz);
+    // 到了路徑點立刻接下一段;階梯上水平雖已接近,但還沒踏上那一階就不能停
+    if (d < 0.5 && this.dest && this.mode !== 'fight' && this.unstickT <= 0) { this.way = this.nav.next(me, this.dest, 4); wx = this.way.x - me.x; wz = this.way.z - me.z; d = Math.hypot(wx, wz); }
+    if (d < (Math.abs(this.way.y - me.y) > 0.2 ? 0.08 : 0.5)) { wx = wz = 0; } else { wx /= d; wz /= d; }
     const foe = g.players[this.target];
     if (this.mode === 'fight' && foe) {
       const fx = foe.x - me.x, fz = foe.z - me.z, fd = Math.hypot(fx, fz) || 1;
@@ -163,12 +166,14 @@ export class BotBrain {
       const probe = { x: me.x + wx * 0.9, z: me.z + wz * 0.9 };
       const px = probe.x, pz = probe.z;
       pushOut(probe, BAL.playerRadius, g.arena, me.y);
-      const drop = me.y > 0.7 && groundAt(g.arena, px, pz, me.y) < me.y - 0.7;
+      const drop = me.y > 0.7 && this.dropAt(px, pz, me.y);
       const edge = Math.abs(px) > g.arena.deskX - 1.6 || Math.abs(pz) > g.arena.deskZ - 1.6;
-      if (drop) { wx = this.perch ? this.perch.x - me.x : 0; wz = this.perch ? this.perch.z - me.z : 0; const q = Math.hypot(wx, wz) || 1; wx /= q * 2; wz /= q * 2; }
-      if (edge || drop || Math.hypot(probe.x - px, probe.z - pz) > 0.25) { this.strafe *= -1; this.strafeT = 0.6; }
+      // 高處窄道(天橋、階梯)沒有側移空間:改沿著走得通的方向移動,不在原地左右翻轉
+      if (drop) { const v = this.ledge(me, wx, wz); wx = v.x; wz = v.z; } else this.along = null;
+      if (edge || Math.hypot(probe.x - px, probe.z - pz) > 0.25) { this.strafe *= -1; this.strafeT = 0.6; }
     }
     const speed = Math.hypot(me.vx, me.vz);
+    this.watchIdle(me);
     if (d > 0.8 && speed < 0.8 && this.mode !== 'fight') { this.stuckT += DT; if (this.stuckT > 0.5) { this.unstickT = 0.6; this.stuckT = 0; const a = rnd() * 6.28; this.way = { x: me.x + Math.cos(a) * 2, y: me.y, z: me.z + Math.sin(a) * 2 }; } } else this.stuckT = 0;
 
     // 視角:有轉速上限,不會瞬間轉頭
@@ -197,6 +202,30 @@ export class BotBrain {
       }
     }
     return cmd;
+  }
+
+  private dropAt(x: number, z: number, y: number): boolean { return groundAt(this.g.arena, x, z, y) < y - 0.7; }
+  /** 站在高處邊緣時,挑最接近原本意圖、又不會踩空或撞牆的方向;偏好維持目前方向 */
+  private ledge(me: Player, wx: number, wz: number): { x: number; z: number } {
+    let best = { x: 0, z: 0 }, bs = -Infinity;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * 6.283, x = Math.sin(a), z = Math.cos(a), q = { x: me.x + x * 0.9, z: me.z + z * 0.9 }, qx = q.x, qz = q.z;
+      if (this.dropAt(qx, qz, me.y)) continue;
+      pushOut(q, BAL.playerRadius, this.g.arena, me.y); if (Math.hypot(q.x - qx, q.z - qz) > 0.25) continue;
+      const v = x * wx + z * wz + (this.along ? (x * this.along.x + z * this.along.z) * 1.6 : 0);
+      if (v > bs) { bs = v; best = { x, z }; }
+    }
+    return (this.along = best);
+  }
+  /** 不論什麼原因,在同一小塊地方待太久就換個地方;佔領制高點的停留除外 */
+  private watchIdle(me: Player): void {
+    const hold = !!this.perch && this.mode === 'fight' && me.y > 2.7 && Math.hypot(this.perch.x - me.x, this.perch.z - me.z) < 2.2;
+    if (Math.hypot(me.x - this.anchor.x, me.z - this.anchor.z) > 1.4) { this.anchor = { x: me.x, z: me.z }; this.idleT = 0; return; }
+    if ((this.idleT += DT * (hold ? 0.5 : 1)) < 2.4) return;
+    this.idleT = 0; this.perch = null; this.perchT = 6 + this.g.rand() * 8; this.along = null;
+    let best = this.dest ?? me, bs = -Infinity;
+    for (let i = 0; i < 10; i++) { const p = this.nav.pos(Math.floor(this.g.rand() * this.nav.nodes.length)), k = Math.hypot(p.x - me.x, p.z - me.z), v = -Math.abs(k - 8) - p.y * 2 + this.g.rand() * 3; if (v > bs) { bs = v; best = p; } }
+    this.roam = best; this.roamT = 2.2 + this.g.rand();
   }
 
   /** 用延遲過的位置,模擬人類反應時間 */
@@ -231,7 +260,7 @@ export class BotBrain {
     if (!foe || !foe.alive || foe.falling || this.switchT <= 0 || (foe.ghost > 0 && Math.hypot(foe.x - me.x, foe.z - me.z) > ITEMS.ghostSpotRange)) {
       this.pickTarget(me); this.switchT = 3.5 + rnd() * 5; foe = g.players[this.target];
     }
-    if (!foe) { this.mode = 'hunt'; this.aiming = false; this.sees = false; this.way = this.nav.next(me, this.wantItem(me) ?? { x: 0, y: 0, z: 6 }); return; }
+    if (!foe) { this.mode = 'hunt'; this.aiming = false; this.sees = false; this.dest = this.wantItem(me) ?? { x: 0, y: 0, z: 6 }; this.way = this.nav.next(me, this.dest); return; }
 
     const seen = this.perceived(foe), dist = Math.hypot(seen.x - me.x, seen.z - me.z);
     const wasSeeing = this.sees;
@@ -248,11 +277,15 @@ export class BotBrain {
     }
     const climbing = this.perch && this.mode !== 'cover' && (me.y < 2.7 || Math.hypot(this.perch.x - me.x, this.perch.z - me.z) > 2.2);
     if (climbing) this.mode = 'hunt';
-    if (this.unstickT > 0) return;
-    const it = this.wantItem(me);
-    if (it) { this.mode = 'hunt'; this.way = this.nav.next(me, it, 4); }
-    else if (this.mode === 'cover') this.way = this.nav.next(me, this.goal);
-    else if (this.mode === 'hunt') this.way = this.perch && (climbing || !this.sees) ? this.nav.next(me, this.perch, 4) : this.nav.next(me, seen, 4);
+    if (this.unstickT <= 0) {
+      const it = this.wantItem(me);
+      if (this.roamT > 0) { this.mode = 'hunt'; this.dest = this.roam; }
+      else if (it) { this.mode = 'hunt'; this.dest = it; }
+      else if (this.mode === 'cover') this.dest = this.goal;
+      else if (this.mode === 'hunt') this.dest = this.perch && (climbing || !this.sees) ? this.perch : seen;
+      else this.dest = null;
+      if (this.dest) this.way = this.nav.next(me, this.dest, 4);
+    }
 
     if (this.sees) {
       this.bank = null;

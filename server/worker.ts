@@ -1,4 +1,4 @@
-import { CORS, ROOM_PATH, newCode, parseMode } from './api';
+import { CORS, ROOM_PATH, newCode, parseMode, parsePick } from './api';
 import type { Room } from './room';
 export { Room } from './room';
 
@@ -22,11 +22,11 @@ export default {
     if (url.pathname === '/api/info') return json({ lanOrigin: env.LAN_ORIGIN || null });
 
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
-      const mode = parseMode(await req.json().catch(() => null));
+      const b = await req.json().catch(() => null), mode = parseMode(b);
       if (!mode) return json({ error: 'bad mode' }, 400);
       for (let i = 0; i < 6; i++) {
         const code = newCode();
-        if (await env.ROOM.getByName(code).init(code, mode)) return json({ code });
+        if (await env.ROOM.getByName(code).init(code, mode, parsePick(b))) return json({ code });
       }
       return json({ error: 'busy' }, 503);
     }

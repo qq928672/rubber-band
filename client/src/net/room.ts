@@ -1,4 +1,4 @@
-import type { Mode, Rules } from '../../../shared/config';
+import type { Mode, Pick, Rules } from '../../../shared/config';
 import { decodeSnapshot, type ClientMsg, type RoomState, type ServerMsg, type Snapshot } from '../../../shared/protocol';
 import type { GameEvent } from '../../../shared/sim';
 
@@ -6,8 +6,8 @@ import type { GameEvent } from '../../../shared/sim';
 const API = (import.meta.env.VITE_API_ORIGIN as string | undefined)?.replace(/\/$/, '') ?? '';
 const wsOrigin = () => (API || location.origin).replace(/^http/, 'ws');
 
-export async function createRoom(mode: Mode): Promise<string> {
-  const r = await fetch(`${API}/api/rooms`, { method: 'POST', body: JSON.stringify({ mode }) });
+export async function createRoom(mode: Mode, pick: Pick = 'survival'): Promise<string> {
+  const r = await fetch(`${API}/api/rooms`, { method: 'POST', body: JSON.stringify({ mode, pick }) });
   if (!r.ok) throw new Error('建立房間失敗');
   return ((await r.json()) as { code: string }).code;
 }
@@ -50,8 +50,10 @@ export class RoomClient {
   private open(): void {
     if (this.dead || (this.ws && this.ws.readyState < 2)) return;
     this.h.link(this.tries ? 'retry' : 'connecting');
+    // 伺服器正在喚醒時連線可能一直卡著:20 秒沒接通就換一條
+    const stuck = window.setTimeout(() => { if (this.ws?.readyState === 0) this.ws.close(); }, 20000);
     const ws = new WebSocket(`${wsOrigin()}/api/rooms/${this.code}/ws`); this.ws = ws; ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { this.lastMsg = performance.now(); this.send({ t: 'join', role: this.role, name: this.name, token: this.role === 'player' ? store.get(this.key()) ?? undefined : undefined }); };
+    ws.onopen = () => { clearTimeout(stuck); this.lastMsg = performance.now(); this.send({ t: 'join', role: this.role, name: this.name, token: this.role === 'player' ? store.get(this.key()) ?? undefined : undefined }); };
     ws.onmessage = (e) => {
       this.lastMsg = performance.now();
       if (typeof e.data !== 'string') { const b = e.data as ArrayBuffer; this.bytesIn += b.byteLength; const s = decodeSnapshot(b); if (s) this.h.snap(s); return; }

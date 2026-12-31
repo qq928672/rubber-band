@@ -8,7 +8,7 @@ export async function phone(b, url, { w = 844, h = 390, dpr = 2, touch = true } 
   p.on('pageerror', (e) => p.errors.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') p.errors.push(m.text()); });
   await p.setViewport({ width: w, height: h, deviceScaleFactor: dpr, isMobile: touch, hasTouch: touch, isLandscape: true }); await p.goto(url, { waitUntil: 'load' }); return p;
 }
-export const click = (p, t) => p.evaluate((t) => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === t && !x.disabled); if (!b) throw new Error('找不到按鈕 ' + t); b.click(); }, t);
+export const click = (p, t) => p.evaluate((t) => { const b = [...document.querySelectorAll('button')].find((x) => (x.textContent === t || x.ariaLabel === t) && !x.disabled); if (!b) throw new Error('找不到按鈕 ' + t); b.click(); }, t);
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 簡易自動駕駛:朝最近敵人瞄準並蓄力射擊,走真正的輸入路徑 */
 export const autopilot = (p) => p.evaluate(() => {

@@ -1,14 +1,14 @@
 import * as THREE from 'three';
-import { BAL } from '../../../shared/config';
+import { BAL, BOMB } from '../../../shared/config';
 import type { Arena } from '../../../shared/arena';
 import { lineClear, sweepWorld } from '../../../shared/physics';
 import type { GameEvent } from '../../../shared/sim';
 import type { Frame, PV } from '../net/session';
 
-export type ShotKind = 'wide' | 'duel' | 'fpp' | 'chase' | 'ko';
+export type ShotKind = 'wide' | 'duel' | 'fpp' | 'chase' | 'ko' | 'bomb';
 export interface Shot { kind: ShotKind; a: number; b: number }
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-const HOLD: Record<ShotKind, number> = { wide: 3.4, duel: 4.2, fpp: 3.6, chase: 3.8, ko: 1.9 };
+const HOLD: Record<ShotKind, number> = { wide: 3.4, duel: 4.2, fpp: 3.6, chase: 3.8, ko: 1.9, bomb: 99 };
 
 /** 攝影機不得進入文具或桌面:推離碰撞體並保持最低高度。 */
 export function keepClear(arena: Arena, p: THREE.Vector3): void {
@@ -40,7 +40,35 @@ export class Director {
   arena: Arena;
   constructor(a: Arena) { this.arena = a; }
 
+  /** 炸彈傳遞:持有者與附近玩家的取景中心、爆炸後暫留的對象 */
+  private focus = new THREE.Vector3(); private boomed = -1; private boomT = 0; private shakeT = 0; private spread = 6; private blocked = 0; private aim = 0.5;
+  private bombShot(dt: number, f: Frame): void {
+    const b = f.bomb!, P = f.players, start = this.shot.kind !== 'bomb', A = this.arena; if (start) this.set({ kind: 'bomb', a: b.holder, b: -1 });
+    this.boomT -= dt; const boom = b.holder < 0 && this.boomT > 0, id = boom ? this.boomed : b.holder, on = P.filter((p) => p.alive), h = id >= 0 ? P[id] : null; this.shot.a = id;
+    let x = 0, y = 0, z = 0, w = 0, far = 3; const add = (p: PV, k: number) => { x += p.x * k; y += Math.max(0, p.y) * k; z += p.z * k; w += k; };
+    if (h) { add(h, 1.5); if (!boom) for (const p of on) if (p !== h) { const d = Math.hypot(p.x - h.x, p.z - h.z); if (d < 11) { add(p, 0.75 * (1 - d / 14)); far = Math.max(far, d); } } } else for (const p of on) add(p, 1);
+    if (!w) return; L.set(x / w, y / w, z / w); if (!h) for (const p of on) far = Math.max(far, Math.min(16, Math.hypot(p.x - L.x, p.z - L.z)));
+    // 傳遞後取景中心平滑滑向新持有者,不硬切
+    if (start) { this.focus.copy(L); this.spread = far; } else { this.focus.lerp(L, 1 - Math.exp(-(boom ? 4 : 2.6) * dt)); this.spread += (far - this.spread) * (1 - Math.exp(-1.3 * dt)); }
+    const close = boom ? 0.66 : b.left >= 0 ? 0.8 : 1, r = (7.6 + this.spread * 0.8) * close, hy = (8 + this.spread * 0.7) * close, F = this.focus;
+    const see = (a: number) => {
+      const cx = F.x + Math.sin(a) * r, cz = F.z + Math.cos(a) * r, cy = F.y + hy; let v = 0;
+      if (h) { if (lineClear(A, cx, cy, cz, h.x, Math.max(0, h.y) + 1.4, h.z)) v += 5; for (const p of on) if (p !== h && Math.hypot(p.x - h.x, p.z - h.z) < 9 && lineClear(A, cx, cy, cz, p.x, p.y + 1.2, p.z)) v += 0.8; }
+      if (Math.abs(cx) > 34 || Math.abs(cz) > 27) v -= 2; if (A.colliders.some((c) => inside(c, { x: cx, y: cy, z: cz }, 0.3))) v -= 4; return v;
+    };
+    // 持有者被擋住一小段時間才慢慢繞開,避免來回晃動
+    this.blocked = h && see(this.ang) < 4 ? this.blocked + dt : Math.min(0, this.blocked + dt);
+    if (start || this.blocked > 0.45) { this.blocked = -0.8; let bs = -1e9; for (let i = 0; i < 16; i++) { const a = (i / 16) * 6.283, v = see(a) - Math.abs(wrap(a - (start ? 0 : this.ang))) * (start ? 0.15 : 0.9); if (v > bs) { bs = v; this.aim = a; } } if (start) this.ang = this.aim; } else this.aim += dt * 0.035;
+    this.ang += Math.max(-0.9 * dt, Math.min(0.9 * dt, wrap(this.aim - this.ang) * 1.6 * dt));
+    W.set(F.x + Math.sin(this.ang) * r, F.y + hy, F.z + Math.cos(this.ang) * r); L.set(F.x, F.y + 0.9, F.z); const fov = boom ? 38 : 42;
+    if (start) { this.pos.copy(W); this.look.copy(L); this.fov = fov; } else { this.pos.lerp(W, 1 - Math.exp(-3.4 * dt)); this.look.lerp(L, 1 - Math.exp(-5 * dt)); this.fov += (fov - this.fov) * (1 - Math.exp(-2 * dt)); }
+    if (this.shakeT > 0) { this.shakeT -= dt; const k = Math.max(0, this.shakeT) * 0.28; this.look.x += Math.sin(this.t * 61) * k; this.look.y += Math.cos(this.t * 53) * k; }
+    keepClear(A, this.pos);
+  }
+
   onEvent(e: GameEvent, f: Frame): void {
+    if (e.e === 'boom') { this.boomed = e.v; this.boomT = BOMB.boomSeconds + 0.2; this.shakeT = 0.45; }
+    if (f.bomb) return;
     const P = f.players, end = f.phase === 'bell' ? 1.35 : 1, add = (a: number, b: number, v: number) => { this.heat[a * 4 + b] += v * end; this.heat[b * 4 + a] += v * end; this.solo[a] += v * 0.7; };
     if (e.e === 'shot') { // 只有朝某人射擊才算交戰
       const o = P[e.o]; if (!o) return; let best = -1, ba = 0.35; for (const q of P) if (q.id !== e.o && q.alive) { const a = Math.abs(wrap(Math.atan2(-(q.x - o.x), -(q.z - o.z)) - Math.atan2(-e.v[0], -e.v[2]))); if (a < ba) { ba = a; best = q.id; } }
@@ -83,6 +111,7 @@ export class Director {
 
   update(dt: number, f: Frame): void {
     this.t += dt; this.held += dt; this.cut = false; const k = Math.exp(-dt / 2.6); for (let i = 0; i < 16; i++) this.heat[i] *= k; for (let i = 0; i < 4; i++) this.solo[i] *= k;
+    if (f.bomb && this.auto && f.phase !== 'over') { this.bombShot(dt, f); return; }
     const s = this.shot, A = f.players[s.a], B = f.players[s.b];
     if (this.boost && (this.boost.t -= dt) < 0) this.boost = null;
     if (this.auto && f.phase !== 'over') {

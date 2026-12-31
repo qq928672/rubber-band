@@ -1,4 +1,5 @@
-import { ITEM_KINDS, type Ammo, type Difficulty, type Mode, type Rules } from './config';
+import { ITEM_KINDS, type Ammo, type Difficulty, type JamKind, type Pick, type Mode, type Rules } from './config';
+import type { BombView } from './bomb';
 import type { Body, Cmd, Game, Item, GameEvent, Phase, ResultRow } from './sim';
 
 /** 二進位格式:輸入每指令 11 bytes,快照每玩家 35 bytes、每個道具 6 bytes。 */
@@ -42,12 +43,14 @@ export interface SnapPlayer {
 export interface Snapshot {
   tick: number; phase: Phase; time: number; countdown: number; players: SnapPlayer[]; items: Item[];
   self: { seq: number; body: Body } | null;
+  /** 只有炸彈傳遞模式才有 */
+  bomb: BombView | null;
 }
 const PHASES: Phase[] = ['countdown', 'play', 'bell', 'over'];
 
 export function encodeSnapshot(g: Game, selfId: number): ArrayBuffer {
-  const n = g.players.length, self = selfId >= 0 ? g.players[selfId] : null;
-  const buf = new ArrayBuffer(15 + n * 35 + (self ? 92 : 0) + 1 + g.items.length * 6), v = new DataView(buf);
+  const n = g.players.length, self = selfId >= 0 ? g.players[selfId] : null, bomb = g.bombView();
+  const buf = new ArrayBuffer(15 + n * 35 + (self ? 96 : 0) + 1 + g.items.length * 6 + (bomb ? 7 + n + (bomb.jam ? 8 : 0) : 0)), v = new DataView(buf);
   v.setUint8(0, MSG_SNAP); v.setUint32(1, g.tick); v.setUint8(5, PHASES.indexOf(g.phase));
   v.setFloat32(6, g.time); v.setFloat32(10, Math.max(0, g.countdown)); v.setUint8(14, n | (self ? 128 : 0));
   let o = 15;
@@ -64,11 +67,16 @@ export function encodeSnapshot(g: Game, selfId: number): ArrayBuffer {
   }
   if (self) {
     v.setUint32(o, self.lastSeq); o += 4;
-    for (const f of [self.x, self.y, self.z, self.vx, self.vz, self.kx, self.kz, self.vy, self.yaw, self.pitch, self.charge, self.fireCd, self.dodgeCd, self.dodgeT, self.ddx, self.ddz, self.inv, self.fast, self.slow, self.shield, self.ghost]) { v.setFloat32(o, f); o += 4; }
-    v.setUint8(o, (self.charging ? 1 : 0) | (self.alive ? 2 : 0) | (self.falling ? 4 : 0)); v.setUint8(o + 1, self.btn); v.setUint8(o + 2, self.ammo); v.setUint8(o + 3, self.ammoN); o += 4;
+    for (const f of [self.x, self.y, self.z, self.vx, self.vz, self.kx, self.kz, self.vy, self.yaw, self.pitch, self.charge, self.fireCd, self.dodgeCd, self.dodgeT, self.ddx, self.ddz, self.inv, self.fast, self.slow, self.shield, self.ghost, self.stun]) { v.setFloat32(o, f); o += 4; }
+    v.setUint8(o, (self.charging ? 1 : 0) | (self.alive ? 2 : 0) | (self.falling ? 4 : 0) | (self.tag ? 8 : 0) | (self.bomb ? 16 : 0)); v.setUint8(o + 1, self.btn); v.setUint8(o + 2, self.ammo); v.setUint8(o + 3, self.ammoN); o += 4;
   }
   v.setUint8(o++, g.items.length);
   for (const it of g.items) { v.setUint8(o, it.id); v.setUint8(o + 1, ITEM_KINDS.indexOf(it.k)); v.setInt8(o + 2, it.x); v.setInt8(o + 3, it.z); v.setUint8(o + 4, Math.round(it.y * 50)); v.setUint8(o + 5, Math.ceil(it.air * 50)); o += 6; }
+  if (bomb) {
+    v.setUint8(o, bomb.holder < 0 ? 255 : bomb.holder); v.setFloat32(o + 1, bomb.left); v.setUint8(o + 5, bomb.boom ? 1 : 0); v.setUint8(o + 6, bomb.immune.reduce((a, x, i) => a | (x ? 1 << i : 0), 0)); o += 7;
+    for (const l of bomb.lives) v.setUint8(o++, l);
+    const j = bomb.jam; if (j) { v.setUint8(o, j.kind === 'ink' ? 1 : 2); v.setUint8(o + 1, j.target < 0 ? 255 : j.target); v.setUint16(o + 2, Math.max(0, Math.round(j.left * 1000))); v.setUint16(o + 4, Math.round(j.total * 1000)); v.setUint16(o + 6, j.seed); }
+  }
   return buf;
 }
 export function decodeSnapshot(buf: ArrayBuffer): Snapshot | null {
@@ -90,20 +98,25 @@ export function decodeSnapshot(buf: ArrayBuffer): Snapshot | null {
   if (hasSelf) {
     const seq = v.getUint32(o); o += 4;
     const f = () => { const r = v.getFloat32(o); o += 4; return r; };
-    const body: Body = { x: f(), y: f(), z: f(), vx: f(), vz: f(), kx: f(), kz: f(), vy: f(), yaw: f(), pitch: f(), charge: f(), fireCd: f(), dodgeCd: f(), dodgeT: f(), ddx: f(), ddz: f(), inv: f(), fast: f(), slow: f(), shield: f(), ghost: f(), ammo: 0, ammoN: 0, charging: false, alive: true, falling: false, btn: 0 };
+    const body: Body = { x: f(), y: f(), z: f(), vx: f(), vz: f(), kx: f(), kz: f(), vy: f(), yaw: f(), pitch: f(), charge: f(), fireCd: f(), dodgeCd: f(), dodgeT: f(), ddx: f(), ddz: f(), inv: f(), fast: f(), slow: f(), shield: f(), ghost: f(), stun: f(), ammo: 0, ammoN: 0, charging: false, alive: true, falling: false, btn: 0, tag: false, bomb: false };
     const fl = v.getUint8(o);
-    body.charging = !!(fl & 1); body.alive = !!(fl & 2); body.falling = !!(fl & 4); body.btn = v.getUint8(o + 1); body.ammo = v.getUint8(o + 2) as Ammo; body.ammoN = v.getUint8(o + 3); o += 4;
+    body.charging = !!(fl & 1); body.alive = !!(fl & 2); body.falling = !!(fl & 4); body.tag = !!(fl & 8); body.bomb = !!(fl & 16); body.btn = v.getUint8(o + 1); body.ammo = v.getUint8(o + 2) as Ammo; body.ammoN = v.getUint8(o + 3); o += 4;
     self = { seq, body };
   }
   const items: Item[] = [];
   for (let i = v.getUint8(o++); i > 0; i--, o += 6) items.push({ id: v.getUint8(o), k: ITEM_KINDS[v.getUint8(o + 1)], x: v.getInt8(o + 2), z: v.getInt8(o + 3), y: v.getUint8(o + 4) / 50, air: v.getUint8(o + 5) / 50 });
-  return { tick: v.getUint32(1), phase: PHASES[v.getUint8(5)], time: v.getFloat32(6), countdown: v.getFloat32(10), players, items, self };
+  let bomb: BombView | null = null;
+  if (o < buf.byteLength) {
+    const h = v.getUint8(o), im = v.getUint8(o + 6), q = o + 7 + n, t = q < buf.byteLength ? v.getUint8(q + 1) : 0;
+    bomb = { jam: q < buf.byteLength ? { kind: v.getUint8(q) === 1 ? 'ink' : 'fog', target: t === 255 ? -1 : t, left: v.getUint16(q + 2) / 1000, total: v.getUint16(q + 4) / 1000, seed: v.getUint16(q + 6) } : null, holder: h === 255 ? -1 : h, left: v.getFloat32(o + 1), boom: v.getUint8(o + 5) === 1, immune: players.map((_, i) => !!(im & (1 << i))), lives: players.map((_, i) => v.getUint8(o + 7 + i)) };
+  }
+  return { bomb, tick: v.getUint32(1), phase: PHASES[v.getUint8(5)], time: v.getFloat32(6), countdown: v.getFloat32(10), players, items, self };
 }
 
 // ---- JSON 控制訊息 ----
 export interface SeatInfo { slot: number; name: string; ready: boolean; connected: boolean; bot: boolean; host: boolean }
 export interface RoomState {
-  code: string; mode: Mode; status: 'lobby' | 'playing' | 'result'; seats: SeatInfo[]; spectators: number;
+  code: string; mode: Mode; /** 進行中或剛結束那局的玩法;大廳時為下一局(隨機時為 survival,以 next 為準) */ rules: Rules; pick: Pick; /** 下一局玩法,null = 隨機 */ next: Rules | null; /** 已打幾局(各玩一遍用) */ round: number; status: 'lobby' | 'playing' | 'result'; seats: SeatInfo[]; spectators: number;
   fillBots: boolean; difficulty: Difficulty; results: ResultRow[] | null; canStart: boolean;
 }
 export type ClientMsg =
@@ -111,10 +124,12 @@ export type ClientMsg =
   | { t: 'ready'; v: boolean }
   | { t: 'start' }
   | { t: 'again' }
-  | { t: 'opts'; fillBots?: boolean; difficulty?: Difficulty }
+  | { t: 'opts'; fillBots?: boolean; difficulty?: Difficulty; pick?: Pick }
   | { t: 'lobby' }
   | { t: 'leave' }
-  | { t: 'ping'; c: number };
+  | { t: 'ping'; c: number }
+  /** 開發測試:手動觸發干擾事件,伺服器設定 DEV_TOOLS=1 才接受 */
+  | { t: 'dev'; jam: JamKind };
 export type ServerMsg =
   | { t: 'welcome'; you: number; token: string; room: RoomState }
   | { t: 'room'; room: RoomState }

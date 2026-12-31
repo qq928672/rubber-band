@@ -1,12 +1,14 @@
-import { BAL, BOT_NAMES, DT, MODE_INFO, SNAPSHOT_EVERY, cleanName, type Difficulty, type Mode } from '../shared/config';
+import { BAL, BOT_NAMES, DT, MODE_INFO, SNAPSHOT_EVERY, PICKS, cleanName, drawRules, nextRules, type Difficulty, type Mode, type Pick, type Rules } from '../shared/config';
 import { Game, type ResultRow } from '../shared/sim';
 import { decodeInputs, encodeSnapshot, type ClientMsg, type RoomState, type ServerMsg } from '../shared/protocol';
 
 interface SeatRec { slot: number; name: string; token: string; ready: boolean }
-export interface Meta { code: string; mode: Mode; seats: SeatRec[]; host: string; fillBots: boolean; difficulty: Difficulty; expires: number }
+export interface Meta { code: string; mode: Mode; /** 舊房間資料沒有這兩欄 */ pick?: Pick; round?: number; seats: SeatRec[]; host: string; fillBots: boolean; difficulty: Difficulty; expires: number }
 /** Cloudflare 與 Node(ws 套件)共通的 WebSocket 介面 */
 export interface Sock {
   binaryType: string;
+  /** 還沒送出去的位元組;平台沒提供時視為 0 */
+  readonly bufferedAmount?: number;
   send(d: string | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
   addEventListener(t: 'message', f: (e: { data: unknown }) => void): void;
@@ -20,10 +22,14 @@ const ROOM_TTL = 2 * 3600_000;
 /** 大廳中斷線後保留座位的時間 */
 const LOBBY_GRACE = 25_000;
 const MAX_SPECTATORS = 8;
+/** 伺服器每秒更新 30 次,每次推進兩個 1/60 秒的物理步:手感與預測不變,計時器喚醒次數減半 */
+const BATCH = SNAPSHOT_EVERY, STEP_MS = BATCH * DT * 1000;
+/** 網路塞住時不再疊加快照,暢通後直接收到最新狀態,不會越積越慢 */
+const MAX_BACKLOG = 6000;
 
 /**
  * 房間核心邏輯,與執行平台無關(Cloudflare 見 room.ts,Render / Node 見 node/server.ts)。
- * 對戰狀態只存在記憶體並以固定 60Hz 推進;座位資料交給 Store 保存,
+ * 對戰狀態只存在記憶體並以每秒 30 次、每次兩步的方式推進;座位資料交給 Store 保存,
  * 所以物件被回收或重新部署後,玩家仍能用 token 回到原座位。
  */
 export class RoomCore {
@@ -34,18 +40,28 @@ export class RoomCore {
   private left = new Map<string, number>();
   private game: Game | null = null;
   private results: ResultRow[] | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private last = 0;
-  private acc = 0;
+  /** 進行中或剛結束那局的玩法 */
+  private played: Rules = 'survival';
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** 下一次更新的時間點 */
+  private due = 0;
+  private emptyAt = 0;
+  private lastRoom = '';
 
-  constructor(store: Store, meta: Meta | null, testSeconds = 0) { this.store = store; this.meta = meta; this.testSeconds = testSeconds; }
+  /** 開發測試功能(手動觸發干擾事件),正式環境不開 */
+  private dev: boolean;
+
+  constructor(store: Store, meta: Meta | null, testSeconds = 0, dev = false) { this.store = store; this.meta = meta; this.testSeconds = testSeconds; this.dev = dev; }
 
   /** 沒有連線、也沒有對局,可以回收 */
   get idle(): boolean { return !this.conns.size && !this.game; }
+  /** 空房間已經閒置多久(毫秒);有人時為 0 */
+  idleFor(now: number): number { return this.idle ? now - this.emptyAt : 0; }
 
-  async init(code: string, mode: Mode): Promise<boolean> {
+  async init(code: string, mode: Mode, pick: Pick = 'survival'): Promise<boolean> {
     if (this.meta && this.meta.expires > Date.now()) return false;
-    this.meta = { code, mode, seats: [], host: '', fillBots: mode === 'solo', difficulty: 'normal', expires: Date.now() + ROOM_TTL };
+    this.emptyAt = Date.now();
+    this.meta = { code, mode, pick, round: 0, seats: [], host: '', fillBots: mode === 'solo', difficulty: 'normal', expires: Date.now() + ROOM_TTL };
     await this.save();
     await this.store.alarm(this.meta.expires);
     return true;
@@ -98,7 +114,8 @@ export class RoomCore {
     const seats = m.seats.map((s) => ({ slot: s.slot, name: s.name, ready: s.ready, connected: this.connected(s.slot), bot: false, host: s.token === m.host }));
     let spectators = 0;
     for (const c of this.conns.values()) if (c.spectator) spectators++;
-    return { code: m.code, mode: m.mode, status: this.status(), seats, spectators, fillBots: m.fillBots, difficulty: m.difficulty, results: this.results, canStart: this.canStart() };
+    const pick = m.pick ?? 'survival', round = m.round ?? 0, next = nextRules(pick, round);
+    return { code: m.code, mode: m.mode, rules: this.game || this.results ? this.played : next ?? 'survival', pick, next, round, status: this.status(), seats, spectators, fillBots: m.fillBots, difficulty: m.difficulty, results: this.results, canStart: this.canStart() };
   }
 
   private canStart(): boolean {
@@ -135,6 +152,9 @@ export class RoomCore {
     if (!seat) return;
     const host = seat.token === this.meta.host;
     switch (m.t) {
+      case 'dev':
+        if (this.dev && (m.jam === 'ink' || m.jam === 'fog')) this.game?.startJam(m.jam, m.jam === 'ink' ? c.slot : -1);
+        return;
       case 'ready':
         if (this.game) return;
         seat.ready = !!m.v; break;
@@ -150,6 +170,7 @@ export class RoomCore {
       case 'opts':
         if (!host || this.game) return;
         if (typeof m.fillBots === 'boolean' && this.meta.mode === 'ffa') this.meta.fillBots = m.fillBots;
+        if (m.pick && PICKS.includes(m.pick) && m.pick !== this.meta.pick) { this.meta.pick = m.pick; this.meta.round = 0; }
         if (m.difficulty === 'easy' || m.difficulty === 'normal' || m.difficulty === 'hard') this.meta.difficulty = m.difficulty;
         break;
       case 'lobby':
@@ -218,7 +239,12 @@ export class RoomCore {
     return { t: 'start', mode: g.mode, rules: g.rules, names: g.players.map((p) => p.name), bots: g.players.map((p) => p.bot) };
   }
 
-  private syncRoom(): void { if (this.meta) this.broadcast({ t: 'room', room: this.state() }); }
+  /** 房間狀態沒變就不重送 */
+  private syncRoom(): void {
+    if (!this.meta) return;
+    const m: ServerMsg = { t: 'room', room: this.state() }, key = JSON.stringify(m); if (key === this.lastRoom) return;
+    this.lastRoom = key; this.broadcast(m);
+  }
 
   private pickHost(): void {
     const m = this.meta!;
@@ -241,7 +267,9 @@ export class RoomCore {
   }
 
   private drop(c: Conn): void {
-    if (!this.conns.delete(c.ws) || !this.meta || !c.joined) return;
+    if (!this.conns.delete(c.ws)) return;
+    if (!this.conns.size) this.emptyAt = Date.now();
+    if (!this.meta || !c.joined) return;
     if (!c.spectator) {
       const s = this.meta.seats.find((q) => q.slot === c.slot);
       if (s) this.left.set(s.token, Date.now());
@@ -270,48 +298,50 @@ export class RoomCore {
       if (s) seats.push({ name: s.name, bot: false });
       else if (fill) seats.push({ name: BOT_NAMES[bot++], bot: true, difficulty: m.difficulty });
     }
-    const test = this.testSeconds;
+    const test = this.testSeconds, rules = (this.played = drawRules(m.pick ?? 'survival', m.round ?? 0)); m.round = (m.round ?? 0) + 1;
     this.results = null;
-    this.game = test ? new Game(m.mode, seats, Math.random, 'timed', test) : new Game(m.mode, seats);
+    this.game = rules === 'bomb' ? new Game(m.mode, seats, Math.random, 'bomb', test || undefined) : test ? new Game(m.mode, seats, Math.random, 'timed', test) : new Game(m.mode, seats);
     for (const s of m.seats) s.ready = false;
     void this.save();
     for (const c of this.conns.values()) if (c.joined && !c.spectator) this.send(c, { t: 'welcome', you: c.slot, token: m.seats.find((s) => s.slot === c.slot)?.token ?? '', room: this.state() });
     this.syncRoom();
     this.broadcast(this.startMsg());
-    this.last = Date.now(); this.acc = 0;
     this.stop();
-    this.timer = setInterval(() => this.loop(), 1000 / 60);
+    this.due = Date.now() + STEP_MS;
+    this.schedule();
   }
 
-  private stop(): void { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
+  private stop(): void { if (this.timer) { clearTimeout(this.timer); this.timer = null; } }
+  private schedule(): void { this.timer = setTimeout(() => this.loop(), Math.max(1, this.due - Date.now())); }
 
   private loop(): void {
     const g = this.game;
     if (!g) { this.stop(); return; }
     const now = Date.now();
-    this.acc += Math.min(0.5, (now - this.last) / 1000);
-    this.last = now;
-    while (this.acc >= DT && g.phase !== 'over') {
-      this.acc -= DT;
-      g.step();
-      const ev = g.drain();
-      if (ev.length) this.broadcast({ t: 'ev', k: g.tick, ev });
-      if (g.tick % SNAPSHOT_EVERY === 0 && this.acc < DT * SNAPSHOT_EVERY) this.snapshot(g);
+    // 所有人都斷線:先暫停比賽,每秒看一次有沒有人回來,超過 30 秒就放棄
+    if (!this.conns.size) {
+      if (now - this.emptyAt > 30_000) { this.game = null; this.emptyAt = now; this.stop(); return; }
+      this.due = now + 1000; this.schedule(); return;
     }
-    if (g.phase === 'over') {
+    // 主機一時忙不過來最多補 0.5 秒,再久就不追
+    if (now - this.due > 500) this.due = now - 500;
+    let due = false; const over = () => (g.phase as string) === 'over';
+    while (this.due <= now + 2 && !over()) {
+      this.due += STEP_MS; due = true;
+      for (let i = 0; i < BATCH && !over(); i++) { g.step(); const ev = g.drain(); if (ev.length) this.broadcast({ t: 'ev', k: g.tick, ev }); }
+    }
+    if (due && !over()) this.snapshot(g);
+    if (over()) {
       this.snapshot(g);
       this.results = g.results(); this.game = null; this.stop();
       this.syncRoom();
-    } else if (!this.conns.size && now - Math.max(0, ...this.left.values()) > 30_000) {
-      // 所有人都離開超過 30 秒,放棄這場
-      this.game = null; this.stop();
-    }
+    } else this.schedule();
   }
 
   private snapshot(g: Game): void {
     let shared: ArrayBuffer | null = null;
     for (const c of this.conns.values()) {
-      if (!c.joined) continue;
+      if (!c.joined || (g.phase !== 'over' && (c.ws.bufferedAmount ?? 0) > MAX_BACKLOG)) continue;
       if (c.spectator) this.send(c, (shared ??= encodeSnapshot(g, -1)));
       else this.send(c, encodeSnapshot(g, c.slot));
     }

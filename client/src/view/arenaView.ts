@@ -36,7 +36,7 @@ export function buildArenaView(arena: Arena, q: Quality): THREE.Group {
 
   // ---- 教室 ----
   const room = new THREE.Group(); root.add(room);
-  const wall = (t: THREE.Texture, w: number, h: number, x: number, y: number, z: number, ry: number) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: t, color: 0xe6d8c2, fog: false })); m.position.set(x, y, z); m.rotation.y = ry; room.add(m); };
+  const wall = (t: THREE.Texture, w: number, h: number, x: number, y: number, z: number, ry: number) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: t, color: 0xe6d8c2 })); m.position.set(x, y, z); m.rotation.y = ry; room.add(m); };
   wall(T.blackboard(), 340, 170, 0, 25, -150, 0); wall(T.backWall(), 340, 170, 0, 25, 150, Math.PI);
   wall(T.windows(), 300, 170, -170, 25, 0, Math.PI / 2); wall(T.windows(), 300, 170, 170, 25, 0, -Math.PI / 2);
   const flat = (col: number, y: number, rx: number) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(340, 300), new THREE.MeshBasicMaterial({ color: col })); m.rotation.x = rx; m.position.y = y; room.add(m); };

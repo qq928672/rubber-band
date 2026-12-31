@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BandMesh } from './bandMesh';
+import { BOMB } from '../../../shared/config';
 import { TEAM, TEAM_CSS, type Quality } from './palette';
 import { TIP_X, TIP_Y, slingGeometry } from './sling';
 import { softDot } from './textures';
@@ -52,6 +53,9 @@ function parts(team: number) {
   };
 }
 
+/** 沿法線外擴的背面描邊 */
+const hull = () => new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthWrite: false, uniforms: { a: { value: 0 } }, vertexShader: 'void main(){vec4 m=modelViewMatrix*vec4(position,1.);vec3 n=normalize(normalMatrix*normal);m.xyz+=n*clamp(-m.z*.006,.022,.12);gl_Position=projectionMatrix*m;}', fragmentShader: 'uniform float a;void main(){gl_FragColor=vec4(1.,.2,.12,a);\n#include <colorspace_fragment>\n}' });
+
 interface Leg { side: number; foot: THREE.Vector3 }
 
 /** 觀眾與其他玩家看到的 Q 版角色。所有動作由狀態即時計算,不使用預錄動畫。 */
@@ -71,6 +75,15 @@ export class Character {
   private ghosts: { g: THREE.Group; m: THREE.MeshBasicMaterial; t: number }[] = []; private ghostClock = 0;
   private tagKey = ''; private ctx: CanvasRenderingContext2D;
   readonly headPos = V();
+  /** 炸彈傳遞:剩餘生命(-1 = 其他模式)、紅色描邊強度 */
+  lives = -1; glow = 0;
+  /** 沾到墨水的程度與煙霧中名牌的可見度,由 JamFx 設定 */
+  ink = 0; fade = 1; private soot = 0; private daze = -1; private slapT = 9; private hull: { g: THREE.Group; m: THREE.ShaderMaterial } | null = null;
+  get groundY(): number { return this.gy; }
+  headAt(o: THREE.Vector3): void { this.m.head.getWorldPosition(o); }
+  onSlap(): void { this.slapT = 0; }
+  /** 被炸飛:翻一圈、躺平、頭暈爬起來,全身焦黑到恢復為止 */
+  onBoom(dx: number, dz: number, out: boolean): void { this.onKo(dx, dz); this.soot = 1; this.squash = 1; this.roll = -1; if (!out) this.daze = 0; }
   /** 命中停頓:只凍結本機畫面上的這個角色,之後平滑追上真實位置 */
   private stop = 0; private off = V();
 
@@ -99,7 +112,7 @@ export class Character {
   onKo(dx: number, dz: number): void { this.koDir.set(dx, dz); if (this.koDir.lengthSq() < 0.1) this.koDir.set(Math.sin(this.hipYaw), Math.cos(this.hipYaw)); }
   onDodge(dx: number, dz: number): void { this.roll = 0; this.rollDir.set(dx, dz).normalize(); this.ghostClock = 0; }
   onSpawn(): void { this.stop = 0; this.off.set(0, 0, 0); this.spawnT = 0; this.koT = -1; this.fresh = true; this.tumble = 0; this.roll = -1; }
-  reset(): void { this.onSpawn(); this.spawnT = 9; }
+  reset(): void { this.onSpawn(); this.spawnT = 9; this.soot = 0; this.daze = -1; this.glow = 0; this.ink = 0; this.fade = 1; this.lives = -1; if (this.hull) this.hull.g.visible = false; }
 
   update(dt: number, p: PV, time: number, camera: THREE.Camera, tagThrough: boolean, hidden: boolean, ghost = false): void {
     if (this.stop > 0 && !hidden) { this.stop -= dt; if (this.stop > 0) return; this.off.set(this.root.position.x - p.x, 0, this.root.position.z - p.z); if (this.off.lengthSq() > 4) this.off.set(0, 0, 0); }
@@ -114,7 +127,10 @@ export class Character {
     this.spawnT += dt; this.recoil += dt;
     if (p.falling) this.tumble += dt; else if (p.alive) this.tumble = 0;
     const roll = this.roll >= 0 ? (this.roll += dt / 0.36) : -1; if (roll >= 1) this.roll = -1;
-    const grounded = p.alive && !p.falling;
+    this.slapT += dt; if (this.daze >= 0 && (this.daze += dt) > BOMB.boomSeconds) this.daze = -1;
+    if (this.daze < 0 && p.alive && this.soot > 0) this.soot = Math.max(0, this.soot - dt * 3);
+    (this.mat as THREE.MeshLambertMaterial).color.setRGB(1 - this.soot * 0.84, 1 - this.soot * 0.87, 1 - this.soot * 0.89); if (this.ink > 0) (this.mat as THREE.MeshLambertMaterial).color.lerp(INK, this.ink * 0.72);
+    const grounded = p.alive && !p.falling && this.daze < 0;
     this.chargeW += ((grounded && p.charging ? 1 : 0) - this.chargeW) * damp(16, dt);
     const speed = Math.hypot(vx, vz), walking = grounded && roll < 0 ? speed : 0;
     this.moveW += (smooth(walking / 2.2) - this.moveW) * damp(14, dt);
@@ -151,6 +167,12 @@ export class Character {
     if (this.koT >= 0) {
       const t = clamp(this.koT / 0.62, 0, 1), k = t < 0.72 ? Math.pow(t / 0.72, 2.1) : 1 - Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.09, [rx, rz] = loc(this.koDir.x, this.koDir.y);
       this.inner.quaternion.setFromAxisAngle(t0.set(rz, 0, -rx).normalize(), k * 1.5); this.inner.position.y = 0.13 * k + Math.sin(Math.min(1, t * 1.3) * Math.PI) * 0.2; limp = k;
+    }
+    if (this.daze >= 0) {
+      const t = this.daze, up = BOMB.boomSeconds - 0.95, k = t < up ? smooth(t / 0.62) : 1 - smooth((t - up) / 0.6), air = t < 0.62 ? Math.sin((t / 0.62) * Math.PI) : 0, [rx, rz] = loc(this.koDir.x, this.koDir.y), h = 0.6 * air;
+      this.inner.quaternion.setFromAxisAngle(t0.set(rz, 0, -rx).normalize(), k * 1.5 + (t < 0.62 ? smooth(t / 0.62) * Math.PI * 2 : 0));
+      if (t > up) this.inner.quaternion.multiply(qS.setFromAxisAngle(t1.set(0, 0, 1), Math.sin(t * 13) * 0.2 * (1 - k)));
+      this.inner.position.copy(t1.set(0, -h, 0).applyQuaternion(this.inner.quaternion)); this.inner.position.y += h + 0.13 * k; limp = k;
     }
     if (this.tumble > 0) { const [rx, rz] = loc(vx, vz); this.inner.quaternion.setFromAxisAngle(t0.set(rz || 1, 0.2, -rx).normalize(), this.tumble * 6.5); limp = 1; }
 
@@ -194,13 +216,16 @@ export class Character {
     hl.lerp(t1.copy(chestP).addScaledVector(aim, 0.44 + kick * -0.1).add(t3.set(-0.06, 0.05 + kick * 0.09, 0).applyAxisAngle(UP, chest)), c);
     hr.lerp(t1.copy(chestP).addScaledVector(aim, 0.34 - 0.36 * charge).add(t3.set(0.11 + charge * 0.05, 0.06, 0).applyAxisAngle(UP, chest)), c);
     if (this.recoil < 0.35 && c < 0.6) { const k = 1 - smooth(this.recoil / 0.35); hl.lerp(t1.copy(chestP).addScaledVector(aim, 0.42).add(t3.set(-0.05, 0.12, 0)), k * 0.8); hr.lerp(t1.copy(chestP).addScaledVector(aim, -0.12).add(t3.set(0.24, 0.12, 0)), k * 0.8); }
+    // 拍擊:右手由外側往前橫揮
+    if (this.slapT < 0.3) { const u = this.slapT / 0.3, k = Math.sin(Math.min(1, u * 1.25) * Math.PI) ** 0.6; hr.lerp(t1.copy(chestP).addScaledVector(aim, 0.5).add(t3.set(0.5 - u * 0.85, 0.12, 0).applyAxisAngle(UP, chest)), Number.isFinite(k) ? k : 0); }
     if (tuck > 0) { hl.lerp(t1.set(-0.12, 0.34, -0.26), tuck); hr.lerp(t1.set(0.12, 0.34, -0.26), tuck); }
     if (limp > 0) { const f = Math.sin(time * 16) * 0.1 * (this.tumble > 0 ? 1 : 0); hl.lerp(t1.set(-0.44, 1.02 + f, 0.05), limp * 0.9); hr.lerp(t1.set(0.44, 1.0 - f, 0.05), limp * 0.9); }
     this.limb(hold(t3, -0.205, 0.345, 0), hl, UARM, FARM, t4.set(-0.75, -1, 0.35), 'uaL', 'faL'); this.limb(hold(t3, 0.205, 0.345, 0), hr, UARM, FARM, t4.set(0.9, -0.55 + c * 0.6, 0.5), 'uaR', 'faR');
     const HL = this.m.haL, HR = this.m.haR; HL.position.copy(hl); HR.position.copy(hr); HL.quaternion.copy(qT); HR.quaternion.copy(qT);
     // 彈弓握在左手:平時隨身體擺動,瞄準時叉架正對射擊方向
     const SG = this.m.sling; e0.set(p.pitch * c - 0.15 - kick * 0.25, chest, 0.12 * (1 - c), 'YXZ'); SG.quaternion.copy(qT).slerp(qS.setFromEuler(e0), c * (1 - limp) * (1 - tuck)); SG.position.set(0, 0.115, -0.01).applyQuaternion(SG.quaternion).add(hl); SG.updateMatrix();
-    const show = this.koT < 0 && this.tumble <= 0 && (this.recoil > 0.22 || p.charging); this.band.mesh.visible = show;
+    SG.visible = this.lives < 0;
+    const show = this.lives < 0 && this.koT < 0 && this.tumble <= 0 && (this.recoil > 0.22 || p.charging); this.band.mesh.visible = show;
     if (show) {
       t0.set(-TIP_X * SLING, TIP_Y * SLING, 0.01).applyMatrix4(SG.matrix); t1.set(TIP_X * SLING, TIP_Y * SLING, 0.01).applyMatrix4(SG.matrix);
       const apex = t3.copy(t0).add(t1).multiplyScalar(0.5).add(t4.set(0, -0.07, 0.03).applyQuaternion(SG.quaternion)).lerp(hr, smooth(c * 1.3)); this.band.stretch(t0, t1, apex, 0.021, c * charge, time);
@@ -212,7 +237,7 @@ export class Character {
     this.blob.position.set(p.x, p.y + 0.024, p.z); (this.blob.material as THREE.MeshBasicMaterial).opacity = hidden || p.falling || p.y < -0.1 || this.koT > 1.85 ? 0 : 0.5 * fade;
     this.root.updateMatrixWorld(true);
     this.headPos.set(p.x, p.y + 1.3, p.z);
-    this.trailGhosts(dt, roll >= 0 && !hidden);
+    this.trailGhosts(dt, roll >= 0 && !hidden); this.outline();
     if (this.tag.visible) this.drawTag(p, camera, tagThrough);
   }
 
@@ -223,6 +248,16 @@ export class Character {
     const n = k1v.copy(pole).addScaledVector(d, -pole.dot(d)).normalize(), e = k2v.copy(a).addScaledVector(d, x).addScaledVector(n, h);
     const put = (m: THREE.Mesh, p: THREE.Vector3, q: THREE.Vector3) => { const v = k3.subVectors(p, q), L = v.length() || 1e-4; m.position.copy(p).add(q).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(UP, v.multiplyScalar(1 / L)); m.scale.set(1, L + 0.03, 1); };
     put(this.m[k1], a, e); put(this.m[k2], e, b);
+  }
+
+  private outline(): void {
+    const on = this.glow > 0.01 && this.root.visible; if (!on && !this.hull) return;
+    if (!this.hull) {
+      const m = hull(), g = new THREE.Group(); for (const s of this.list) { if (s === this.m.sling) continue; const o = new THREE.Mesh(s.geometry, m); o.matrixAutoUpdate = false; o.frustumCulled = false; o.userData.s = s; g.add(o); }
+      this.root.parent!.add(g); this.hull = { g, m };
+    }
+    this.hull.g.visible = on; if (!on) return; this.hull.m.uniforms.a.value = Math.min(0.9, this.glow);
+    for (const o of this.hull.g.children) { o.matrix.copy((o.userData.s as THREE.Mesh).matrixWorld); o.matrixWorldNeedsUpdate = true; }
   }
 
   private trailGhosts(dt: number, on: boolean): void {
@@ -243,15 +278,18 @@ export class Character {
   }
 
   private drawTag(p: PV, camera: THREE.Camera, through: boolean): void {
-    const key = `${p.name}|${p.hp}|${p.connected}`;
+    const key = `${p.name}|${p.hp}|${p.connected}|${this.lives}`;
     if (key !== this.tagKey) {
       this.tagKey = key; const g = this.ctx; g.clearRect(0, 0, 256, 72);
       g.font = '600 32px "PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.shadowColor = 'rgba(20,10,4,.85)'; g.shadowBlur = 7; g.fillStyle = '#fff'; g.fillText(p.connected ? p.name : `${p.name} 斷線`, 128, 24); g.shadowBlur = 0;
-      g.fillStyle = 'rgba(20,12,6,.6)'; g.fillRect(48, 50, 160, 11); g.fillStyle = TEAM_CSS[this.team]; g.fillRect(49.5, 51.5, 157 * (p.hp / 100), 8);
+      if (this.lives >= 0) { for (let i = 0; i < BOMB.lives; i++) { g.beginPath(); g.arc(128 + (i - (BOMB.lives - 1) / 2) * 26, 56, 8, 0, 7); g.fillStyle = 'rgba(20,12,6,.6)'; g.fill(); if (i < this.lives) { g.beginPath(); g.arc(128 + (i - (BOMB.lives - 1) / 2) * 26, 56, 6.2, 0, 7); g.fillStyle = TEAM_CSS[this.team]; g.fill(); } } (this.tag.material.map as THREE.Texture).needsUpdate = true; }
+      else { g.fillStyle = 'rgba(20,12,6,.6)'; g.fillRect(48, 50, 160, 11); g.fillStyle = TEAM_CSS[this.team]; g.fillRect(49.5, 51.5, 157 * (p.hp / 100), 8); }
       (this.tag.material.map as THREE.Texture).needsUpdate = true;
     }
-    this.tag.material.depthTest = !through;
+    this.tag.material.depthTest = !through; this.tag.material.opacity = this.fade;
     this.tag.position.set(p.x, this.gy + 1.98, p.z); const d = camera.position.distanceTo(this.tag.position), s = clamp(d * 0.105, 0.9, 4.2); this.tag.scale.set(s, s * 0.281, 1); this.tag.position.y += s * 0.06;
   }
 }
 const t0 = V(), t1 = V(), t2 = V(), t3 = V(), t4 = V(), t5 = V(), V6 = V(), V7 = V(), k0 = V(), k1v = V(), k2v = V(), k3 = V(), qT = new THREE.Quaternion(), qS = new THREE.Quaternion(), e0 = new THREE.Euler();
+
+const INK = new THREE.Color(0x10122a);

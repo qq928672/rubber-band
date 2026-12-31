@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import type { Arena } from '../../../shared/arena';
+import type { Rules } from '../../../shared/config';
 import { groundAt } from '../../../shared/physics';
 import type { GameEvent } from '../../../shared/sim';
 import type { BandTracker, Frame, VisBand } from '../net/session';
 import { buildArenaView } from './arenaView';
+import { BombFx } from './bombFx';
 import { BandMesh } from './bandMesh';
 import { Character } from './character';
 import { Fx } from './fx';
+import { JamFx } from './jamFx';
 import { ItemsView } from './itemsView';
 import { FirstPersonHands, type HandState } from './hands';
 import { ITEM_COLOR, TEAM, type Quality } from './palette';
@@ -24,7 +27,7 @@ export class Stage {
   /** 由外部設定:聽者位置用相機;hideId 不顯示的角色;showHands 顯示第一人稱雙手 */
   hideId = -1; tagThrough = false;
   /** 轉播可看見隱形玩家 */
-  seeGhost = false; readonly items: ItemsView;
+  seeGhost = false; readonly items: ItemsView; readonly bomb: BombFx; readonly jam: JamFx; /** 目前操作的玩家;-1 為旁觀 */ me = -1;
   private world: THREE.Group | null = null; private arenaKey = ''; private bandViews = new Map<VisBand, BandView>(); private pool: BandView[] = []; private limps: Limp[] = []; private teamCol = TEAM.map((c) => new THREE.Color(c)); private bandCol = TEAM.map((c) => new THREE.Color(c).lerp(new THREE.Color(0xe0bd7c), 0.3)); private sun: THREE.DirectionalLight; private maxDpr: number;
   private w = 0; private h = 0;
 
@@ -43,13 +46,13 @@ export class Stage {
       // 手機:文具影子只烘一次,角色用柔邊圓影,省下每格重繪陰影
       if (quality === 'mid') this.renderer.shadowMap.autoUpdate = false;
     }
-    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
+    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.bomb = new BombFx(this.scene, this.fx, quality); this.jam = new JamFx(this.scene, this.fx, quality); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
     this.resize();
   }
 
   private arena: Arena | null = null;
-  setArena(a: Arena, teams: number): void {
-    this.arena = a; this.items.reset();
+  setArena(a: Arena, teams: number, rules: Rules = 'survival'): void {
+    this.arena = a; this.items.reset(); this.bomb.reset(); this.jam.setMode(rules === 'bomb');
     if (this.arenaKey !== a.mode) {
       if (this.world) { this.scene.remove(this.world); this.world.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); if (m.material) for (const x of Array.isArray(m.material) ? m.material : [m.material]) x.dispose(); }); }
       this.world = buildArenaView(a, this.quality); this.scene.add(this.world); this.arenaKey = a.mode; this.renderer.shadowMap.needsUpdate = true;
@@ -83,7 +86,7 @@ export class Stage {
   }
 
   onEvent(e: GameEvent, f: Frame): void {
-    const d = new THREE.Vector3();
+    const d = new THREE.Vector3(); this.bomb.onEvent(e, f, this.chars, this.hideId);
     switch (e.e) {
       case 'shot': this.chars[e.o]?.onShot(); break;
       case 'hit': d.set(e.k[0], 0.4, e.k[1]).normalize(); this.chars[e.t]?.onHit(e.k[0], e.k[1], e.c); if (e.t !== this.hideId) this.fx.hit(e.p[0], e.p[1], e.p[2], d, 0.3 + e.c * 0.7, this.teamCol[e.f]); break;
@@ -97,12 +100,14 @@ export class Stage {
   }
 
   render(dt: number, f: Frame, t: BandTracker, hand: (HandState & { id: number }) | null): void {
-    this.time += dt;
+    this.time += dt; this.jam.update(dt, f, this.chars, this.camera, this.time, this.hideId, this.me); this.bomb.update(dt, f, this.chars, this.camera, this.time, this.hideId, this.tagThrough, (d) => this.jam.clear(d));
+    if (f.bomb) for (const p of f.players) { const c = this.chars[p.id]; if (c) c.fade = this.jam.clear(Math.hypot(p.x - this.camera.position.x, p.y + 1 - this.camera.position.y, p.z - this.camera.position.z)); }
     for (const p of f.players) this.chars[p.id]?.update(dt, p, this.time, this.camera, this.tagThrough, p.id === this.hideId, p.ghost && !this.seeGhost);
     this.items.update(dt, f, this.time, this.hideId);
     this.drawBands(dt, t); this.fx.update(dt, this.h * this.renderer.getPixelRatio());
     const r = this.renderer; r.clear(); r.render(this.scene, this.camera);
     if (hand) { this.hands.setTeam(hand.id); this.hands.update(dt, hand, this.time, this.w / this.h); r.clearDepth(); r.render(this.hands.scene, this.hands.camera); }
+    this.jam.draw(r, this.w / this.h);
   }
 
   private acquire(owner: number): BandView {
@@ -150,6 +155,6 @@ export class Stage {
     Object.assign(l, { t: 1.6, x: b.x, y: b.y, z: b.z, vx: -b.vx * 0.05, vy: 1.4, vz: -b.vz * 0.05, rot: b.age * 9, g: this.arena ? Math.max(-60, groundAt(this.arena, b.x - b.vx * 0.02, b.z - b.vz * 0.02, b.y)) : 0 }); (l.mesh.mesh.material as THREE.MeshLambertMaterial).color.copy(this.bandCol[b.owner]); l.mesh.mesh.visible = true;
   }
   /** 開場先畫一次,避免第一次射擊時才編譯 shader 造成卡頓 */
-  warm(): void { const v = this.acquire(0); v.mesh.flight(new THREE.Vector3(1, 0, 0), 0.2, 0, 0, 0, 0.03); this.fx.ring(0, -50, 0, new THREE.Vector3(0, 1, 0), 1, 0.05, 0xffffff); this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.hands.scene, this.hands.camera); this.release(v); void this.sun; }
+  warm(): void { const v = this.acquire(0); v.mesh.flight(new THREE.Vector3(1, 0, 0), 0.2, 0, 0, 0, 0.03); this.fx.ring(0, -50, 0, new THREE.Vector3(0, 1, 0), 1, 0.05, 0xffffff); this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.hands.scene, this.hands.camera); this.jam.warm(this.renderer); this.release(v); void this.sun; }
 }
 const D = new THREE.Vector3(), P = new THREE.Vector3(), R = new THREE.Vector3(), U = new THREE.Vector3(), WHITE = new THREE.Color(0xffffff);

@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-800-italic.css';
 import '../style.css';
 import * as THREE from 'three';
 import { BAL, MODE_INFO, NAME_MAX, PICKS, PICK_LABEL, PICK_NOTE, PLAYLIST, RULES_LABEL, cleanName, drawRules, nextRules, type JamKind, type Mode, type Pick } from '../../../shared/config';
-import { reach } from '../../../shared/bomb';
+import { reach, tagOf } from '../../../shared/bomb';
 import type { RoomState } from '../../../shared/protocol';
 import type { GameEvent, ResultRow } from '../../../shared/sim';
 import { sweepWorld } from '../../../shared/physics';
@@ -94,7 +94,7 @@ function joinMenu(code = ''): void {
 }
 function help(): void {
   const it = (a: string, b: string) => h('div', null, h('dt', null, a), h('dd', null, b));
-  show(page('操作說明', home, h('dl', { className: 'help' }, it('左拇指', '拖曳移動'), it('右側空白處', '滑動轉視角'), it('按住射擊鈕', '拉開橡皮筋;同一根手指滑動就能瞄準,放開即發射。左右各有一顆'), it('拉滿', '準星外圈轉金色,傷害 35、擊退最遠'), it('閃避鈕', '往移動方向翻滾,短暫無敵,2 秒冷卻'), it('反彈', '尺、鉛筆盒、削鉛筆機會彈,最多兩次。橡皮擦和簿本會吸掉'), it('制高點', '沿簿本階梯直接走上鉛筆盒,木尺天橋通往兩側字典'), it('空投', '聽到提示就看箭頭,落地後走過去就吃到。有無敵、加速、隱形,也有會害到自己的抽抽樂'), it('桌緣缺口', '重擊能把對手推下桌'), it('一般模式', '只有一條命,撐到最後一人獲勝'), it('炸彈傳遞', '拿到炸彈時靠近別人、面向他按右側手掌鍵拍擊就能傳出去,隔牆拍不到。每人三條命,最後 5 秒才看得到倒數'), isTouch ? null as never : it('電腦', 'WASD 移動,滑鼠瞄準與左鍵射擊,空白鍵或右鍵閃避'))));
+  show(page('操作說明', home, h('dl', { className: 'help' }, it('左拇指', '拖曳移動'), it('右側空白處', '滑動轉視角'), it('按住射擊鈕', '拉開橡皮筋;同一根手指滑動就能瞄準,放開即發射。左右各有一顆'), it('拉滿', '準星外圈轉金色,傷害 35、擊退最遠'), it('閃避鈕', '往移動方向翻滾,短暫無敵,2 秒冷卻'), it('反彈', '尺、鉛筆盒、削鉛筆機會彈,最多兩次。橡皮擦和簿本會吸掉'), it('制高點', '沿簿本階梯直接走上鉛筆盒,木尺天橋通往兩側字典'), it('空投', '聽到提示就看箭頭,落地後走過去就吃到。有無敵、加速、隱形,也有會害到自己的抽抽樂'), it('桌緣缺口', '重擊能把對手推下桌'), it('一般模式', '只有一條命,撐到最後一人獲勝'), it('炸彈傳遞', '拿到炸彈時靠近別人、面向他按右側手掌鍵拍擊就能傳出去,隔牆拍不到。每人三條命,最後 5 秒才看得到倒數,時間越少跑得越快'), it('貓咪感染', '一人先戴上貓咪頭套,被拍到的人也會變成貓。撐到時間到得 2 分,抓到一人得 1 分,每人輪流先當貓'), isTouch ? null as never : it('電腦', 'WASD 移動,滑鼠瞄準與左鍵射擊,空白鍵或右鍵閃避'))));
 }
 function options(): void {
   const range = (l: string, k: 'sens' | 'sfx' | 'music', min: number, max: number) => h('label', null, h('span', null, l), h('input', { type: 'range', min, max, step: 0.05, value: settings[k], oninput: (e: Event) => { settings[k] = Number((e.target as HTMLInputElement).value); save(); sfx.volume = settings.sfx; sfx.musicVolume = settings.music; sfx.apply(); } }));
@@ -132,21 +132,21 @@ function enter(code: string): void {
 function lobby(): void {
   const r = state; if (!r || !room) return; if (playing) { playing = false; hud.root.hidden = true; } if (!demo) startDemo(); ended = false;
   const mine = r.seats.find((s) => s.slot === you), isHost = !!mine?.host, solo = r.mode === 'solo', n = MODE_INFO[r.mode].humans, qr = h('div', { className: 'qr' }), link = h('p', { className: 'url' });
-  void shareOrigin().then((o) => { const u = solo ? `${o}/spectate?room=${r.code}` : `${o}/play?room=${r.code}`; qr.innerHTML = qrSvg(u); link.textContent = solo ? u.replace(/^https?:\/\//, '') : `大螢幕觀戰 ${o.replace(/^https?:\/\//, '')}/spectate?room=${r.code}`; });
+  void shareOrigin().then((o) => { const u = solo ? `${o}/spectate?room=${r.code}` : `${o}/play?room=${r.code}`; qr.innerHTML = qrSvg(u); link.textContent = ''; link.append(h('small', null, '大螢幕觀戰'), h('span', null, o.replace(/^https?:\/\//, '')), h('wbr'), h('span', null, '/spectate')); });
   const seats = h('ol', { className: 'seats' }, ...Array.from({ length: n }, (_, i) => { const s = r.seats.find((q) => q.slot === i), e = h('li', { className: s ? (s.ready ? 'ok' : '') : 'empty' }, h('i'), h('span', null, s ? s.name : r.fillBots && !solo ? '電腦' : '等待加入'), h('em', null, s ? (!s.connected ? '斷線' : s.ready ? '準備好了' : s.host ? '房主' : '') : '')); e.style.setProperty('--c', TEAM_CSS[i]); return e; }));
   const start = h('button', { className: 'go', disabled: !solo && !r.canStart, onclick: click(() => { goFull(); if (solo) { room?.send({ t: 'ready', v: true }); setTimeout(() => room?.send({ t: 'start' }), 120); } else room?.send({ t: 'start' }); }) }, '開始');
   const ready = h('button', { className: mine?.ready ? 'ghost' : 'go', onclick: click(() => { goFull(); room?.send({ t: 'ready', v: !mine?.ready }); }) }, mine?.ready ? '取消準備' : '準備');
   const bots = r.mode === 'ffa' && isHost ? h('label', { className: 'fill' }, h('input', { type: 'checkbox', checked: r.fillBots, onchange: (e: Event) => room?.send({ t: 'opts', fillBots: (e.target as HTMLInputElement).checked }) }), h('span', null, '空位補電腦')) : '';
-  const kind = isHost ? pickSeg(r.pick, (k) => { if (solo) { settings.pick = k; save(); } room?.send({ t: 'opts', pick: k }); }) : h('p', { className: 'note' }, `玩法 ${PICK_LABEL[r.pick]}  ${PICK_NOTE[r.pick]}`);
-  show(h('section', { className: 'page lobby' }, h('header', null, back(home), h('h2', null, MODE_INFO[r.mode].label)), h('div', { className: 'lob' }, h('div', { className: 'inv' }, qr, h('div', { className: 'bigcode', ariaLabel: `房間代碼 ${r.code}` }, r.code), link), h('div', { className: 'who' }, solo ? h('p', { className: 'note' }, r.spectators ? '大螢幕已連上。' : '用電腦或電視打開上方網址,就能同步轉播。') : seats, kind, bots, h('div', { className: 'acts' }, solo ? '' : ready, isHost || solo ? start : ''), !solo && !isHost ? h('p', { className: 'note' }, '全員準備後由房主開始') : ''))));
+  const kind = isHost ? pickSeg(r.pick, (k) => { if (solo) { settings.pick = k; save(); } room?.send({ t: 'opts', pick: k }); }) : h('p', { className: 'note rule' }, h('b', null, PICK_LABEL[r.pick]), PICK_NOTE[r.pick]);
+  show(h('section', { className: 'page lobby' }, h('header', null, back(home), h('h2', null, MODE_INFO[r.mode].label)), h('div', { className: 'lob' }, h('div', { className: 'inv' }, qr, h('div', { className: 'bigcode', ariaLabel: `房間代碼 ${r.code}` }, r.code), link), h('div', { className: 'who' }, solo ? h('p', { className: 'note' }, r.spectators ? '大螢幕已連上。' : '用電腦或電視打開左邊的網址並輸入代碼,就能同步轉播。') : seats, kind, h('div', { className: 'foot' }, bots || (!solo && !isHost ? h('p', { className: 'note' }, '全員準備後由房主開始') : ''), h('div', { className: 'acts' }, solo ? '' : ready, isHost || solo ? start : ''))))));
 }
 
 // ---------- 對戰 ----------
-function startDemo(): void { if (demo) return; playing = false; ended = false; hud.root.hidden = true; input.enabled = false; sfx.stopMusic(); demo = new LocalSession('', 'normal', true); session = null; stage.hideId = stage.me = -1; stage.tagThrough = false; stage.setArena(demo.arena, 4); stage.hook(demo.bands); }
+function startDemo(): void { if (demo) return; playing = false; ended = false; hud.root.hidden = true; input.enabled = false; sfx.stopMusic(); demo = new LocalSession('', 'normal', true); stage.tags = false; session = null; stage.hideId = stage.me = -1; stage.tagThrough = false; stage.setArena(demo.arena, 4); stage.hook(demo.bands); }
 function startSolo(name: string): void { const rules = drawRules(settings.pick, soloRound++); leaveRoom(); begin(new LocalSession(name, settings.difficulty, false, rules)); soloResult = false; }
 function begin(s: Session): void {
-  demo = null; session = s; playing = true; paused = false; ended = false; stage.setArena(s.arena, s.names.length, s.rules); stage.me = s.me; stage.jam.cast = false; stage.hook(s.bands); stage.tagThrough = false; stage.hideId = s.me; stage.warm();
-  input.reset(); input.face(s.arena.spawns[s.me].yaw); input.enabled = true; Object.assign(cam, { shake: 0, kick: 0, roll: 0, dead: 0, dodge: 9, y: 0, gone: 0 }); spec = null; watching = -1; hud.start(s); hud.root.hidden = false; hud.fire2.hidden = !settings.leftFire; screen.hidden = true; lastCount = 9; hud.tell(s.rules === 'bomb' ? '炸彈傳遞:拍人把炸彈傳出去' : '一般模式:活到最後', '#ffe9c4'); sfx.unlock(); sfx.startMusic();
+  demo = null; session = s; playing = true; paused = false; ended = false; stage.setArena(s.arena, s.names.length, s.rules); stage.me = s.me; stage.tags = true; stage.jam.cast = false; stage.hook(s.bands); stage.tagThrough = false; stage.hideId = s.me; stage.warm();
+  input.reset(); input.face(s.arena.spawns[s.me].yaw); input.enabled = true; Object.assign(cam, { shake: 0, kick: 0, roll: 0, dead: 0, dodge: 9, y: 0, gone: 0 }); spec = null; watching = -1; hud.start(s); hud.root.hidden = false; hud.fire2.hidden = !settings.leftFire; screen.hidden = true; lastCount = 9; hud.tell(s.rules === 'bomb' ? '炸彈傳遞:拍人把炸彈傳出去' : s.rules === 'cat' ? '貓咪感染:別被貓拍到' : '一般模式:活到最後', '#ffe9c4'); sfx.unlock(); sfx.startMusic();
 }
 function endGame(): void { playing = false; ended = true; input.enabled = false; input.reset(); if (document.pointerLockElement) document.exitPointerLock(); sfx.stopMusic(); sfx.tension(0); }
 function showResult(rows: ResultRow[]): void {
@@ -154,6 +154,10 @@ function showResult(rows: ResultRow[]): void {
   const again = h('button', { className: 'go again', onclick: click(() => { if (room) { room.send({ t: 'again' }); refreshAgain(true); } else startSolo(settings.name || '玩家'); }) }, room && state ? againLabel(state.pick, state.round) : againLabel(settings.pick, soloRound));
   if (session?.rules === 'bomb') {
     show(h('section', { className: 'page result' }, h('h1', null, win ? (tie ? '並列第一' : '你贏了') : `第 ${me?.rank ?? '-'} 名`), h('ol', { className: 'table bt' }, h('li', { className: 'th' }, h('b'), h('span'), h('em', null, '生命'), h('em', null, '傳出'), h('em', null, '被炸')), ...rows.map((r) => { const e = h('li', { className: r === me ? 'me' : '' }, h('b', null, String(r.rank)), h('span', null, r.name), h('em', null, pips(r.lives)), h('em', null, String(r.kos)), h('em', null, String(r.deaths))); e.style.setProperty('--c', TEAM_CSS[r.id]); return e; })), h('p', { className: 'note wait' }), h('div', { className: 'acts' }, again, room ? h('button', { className: 'ghost', onclick: click(() => room?.send({ t: 'lobby' })) }, '回房間') : '', h('button', { className: 'ghost', onclick: click(home) }, '主選單'))));
+    refreshAgain(); return;
+  }
+  if (session?.rules === 'cat') {
+    show(h('section', { className: 'page result' }, h('h1', null, win ? (tie ? '並列第一' : '你贏了') : `第 ${me?.rank ?? '-'} 名`), h('ol', { className: 'table' }, h('li', { className: 'th' }, h('b'), h('span'), h('em', null, '分數'), h('em', null, '抓到'), h('em', null, '撐過'), h('em', null, '沒被抓')), ...rows.map((r) => { const e = h('li', { className: r === me ? 'me' : '' }, h('b', null, String(r.rank)), h('span', null, r.name), h('em', null, String(r.score)), h('em', null, String(r.kos)), h('em', null, `${r.hits}回`), h('em', null, `${Math.round(r.time)}秒`)); e.style.setProperty('--c', TEAM_CSS[r.id]); return e; })), h('p', { className: 'note wait' }), h('div', { className: 'acts' }, again, room ? h('button', { className: 'ghost', onclick: click(() => room?.send({ t: 'lobby' })) }, '回房間') : '', h('button', { className: 'ghost', onclick: click(home) }, '主選單'))));
     refreshAgain(); return;
   }
   show(h('section', { className: 'page result' }, h('h1', null, win ? (tie ? '並列第一' : '你贏了') : `第 ${me?.rank ?? '-'} 名`), h('ol', { className: 'table' }, h('li', { className: 'th' }, h('b'), h('span'), h('em', null, '擊倒'), h('em', null, '傷害'), h('em', null, '命中'), h('em', null, '存活')), ...rows.map((r) => { const e = h('li', { className: r === me ? 'me' : '' }, h('b', null, String(r.rank)), h('span', null, r.name), h('em', null, String(r.kos)), h('em', null, String(r.damage)), h('em', null, r.shots ? `${Math.round((r.hits / r.shots) * 100)}%` : '-'), h('em', null, `${Math.round(r.time)}秒`)); e.style.setProperty('--c', TEAM_CSS[r.id]); return e; })), h('p', { className: 'note wait' }), h('div', { className: 'acts' }, again, room ? h('button', { className: 'ghost', onclick: click(() => room?.send({ t: 'lobby' })) }, '回房間') : '', h('button', { className: 'ghost', onclick: click(home) }, '主選單'))));
@@ -168,6 +172,8 @@ function onEvent(e: GameEvent, s: Session): void {
     case 'slap': if (e.v === me) { stage.hands.onSlap(); cam.kick = 0.35; navigator.vibrate?.(10); } break;
     case 'give': if (e.v === me) navigator.vibrate?.([30, 40, 30]); break;
     case 'pass': if (e.v === me) { cam.shake = 0.5; navigator.vibrate?.([45, 35, 45]); } else if (e.f === me) navigator.vibrate?.(35); break;
+    case 'turn': if (e.v === me) { cam.shake = 0.5; navigator.vibrate?.([45, 35, 45]); } else if (e.f === me) navigator.vibrate?.(35); break;
+    case 'round': navigator.vibrate?.(e.v === me ? [30, 40, 30] : 20); break;
     case 'jam': if (e.k === 'ink') { if (e.v === me) { cam.shake = Math.max(cam.shake, 0.45); navigator.vibrate?.([70, 30, 25]); } } else hud.tell('煙霧瀰漫', '#ffd98a'); break;
     case 'boom': { const p = f.players[e.v], d = mp ? Math.hypot(p.x - mp.x, p.z - mp.z) : 99; if (e.v === me) { cam.shake = 1; cam.dx = e.d[0]; cam.dz = e.d[1]; navigator.vibrate?.([90, 40, 60]); } else cam.shake = Math.max(cam.shake, Math.max(0, 0.9 - d * 0.06)); break; }
     case 'shot': if (e.i) break; if (e.o === me) { sfx.play('twang', 0.75, 0.15 + e.c * 0.75); cam.kick = 0.5 + e.c; stage.hands.onShot(e.c); navigator.vibrate?.(e.c > 0.9 ? 22 : 10); } else sfx.at('twang', e.p[0], e.p[1], e.p[2], 0.85, 0.15 + e.c * 0.75); break;
@@ -182,7 +188,7 @@ function onEvent(e: GameEvent, s: Session): void {
     case 'take': { const mine = e.v === me || e.o === me, bad = (e.v === me && e.g === 'stuck') || (e.v !== me && e.g === 'glue' && mp?.alive); if (e.o >= 0 && mine) sfx.play('swap', 0.9); else if (bad) sfx.play('bad', 0.7); else if (mine) sfx.play('item', 0.7); else sfx.at('item', e.p[0], e.p[1], e.p[2], 0.45); if (mine || bad) navigator.vibrate?.(25); break; }
     case 'fall': { const p = f.players[e.v]; sfx.at('fall', p.x, 0, p.z, 0.7); break; }
     case 'spawn': if (e.v === me) { input.face(e.yaw); sfx.play('spawn', 0.6); } break;
-    case 'phase': if (e.s === 'play') { hud.say('開打', 'begin', 0.7); sfx.play('go', 0.7); } if (e.s === 'bell') { if (s.rules === 'timed') sfx.bell(); else sfx.play('go', 0.5, 0.75); sfx.setIntense(true); } if (e.s === 'over') { sfx.bell(); if (mp && s.rules !== 'survival' && f.time < 0.1) hud.say('時間到', '', 2); } break;
+    case 'phase': if (e.s === 'play') { hud.say('開打', 'begin', 0.7); sfx.play('go', 0.7); } if (e.s === 'bell') { if (s.rules === 'timed') sfx.bell(); else sfx.play('go', 0.5, 0.75); sfx.setIntense(true); } if (e.s === 'over') { sfx.bell(); if (mp && s.rules !== 'survival' && s.rules !== 'cat' && f.time < 0.1) hud.say('時間到', '', 2); } break;
   }
 }
 
@@ -192,15 +198,16 @@ function placeCamera(dt: number, s: Session): void {
   cam.shake *= Math.exp(-8 * dt); cam.kick *= Math.exp(-15 * dt); cam.dodge += dt;
   const out = !p.alive || p.falling || s.self.stun > 0.08; cam.dead += ((out ? 1 : 0) - cam.dead) * (out ? 1 - Math.exp(-6 * dt) : 1); stage.hideId = out ? -1 : s.me;
   c.rotation.order = 'YXZ'; if (Math.abs(p.y - cam.y) > 1.3 || p.falling) cam.y = p.y; else cam.y += (p.y - cam.y) * (1 - Math.exp(-15 * dt)); cam.gone = out ? cam.gone + dt : 0;
-  if (out && s.rules !== 'timed' && !p.alive && cam.gone > (s.rules === 'bomb' ? 2.4 : 1.9) && s.frame.phase !== 'over') { watch(dt, s); return; }
+  if (out && s.rules !== 'timed' && !p.alive && cam.gone > (s.rules === 'bomb' ? 2.4 : s.rules === 'cat' ? 0.2 : 1.9) && s.frame.phase !== 'over') { watch(dt, s); return; }
   if (!out) {
     const dg = cam.dodge < 0.36 ? Math.sin((cam.dodge / 0.36) * Math.PI) : 0, w = Math.sin(stage.time * 47) * cam.shake * 0.012 * sh;
     c.position.set(p.x, cam.y + BAL.eyeHeight - dg * 0.3, p.z); c.rotation.set(input.pitch + cam.kick * 0.008 * sh + w, input.yaw + w * 0.6, -cam.dodgeSide * dg * 0.045 * sh);
     const f = 74 + s.self.charge * -3.5 + dg * 3 + (p.fast ? 5 : 0) - (p.slow ? 3 : 0); if (Math.abs(c.fov - f) > 0.05) { c.fov += (f - c.fov) * (1 - Math.exp(-14 * dt)); c.updateProjectionMatrix(); }
   } else {
     // 被擊倒:鏡頭退到身後,看得到自己如何倒下
-    const k = cam.dead, bx = Math.sin(input.yaw), bz = Math.cos(input.yaw), ty = Math.max(-2, p.y); let ex = bx * 3.6 * k, ez = bz * 3.6 * k; const hy = 1.3 + 1.7 * k, hh = sweepWorld(s.arena, p.x, Math.max(0, ty) + 1.3, p.z, ex, hy - 1.3, ez, 0.35, false); if (hh) { ex *= Math.max(0.15, hh.t - 0.08); ez *= Math.max(0.15, hh.t - 0.08); }
-    c.position.set(p.x + ex, Math.max(0.6, ty + hy), p.z + ez); camPos.set(p.x, ty + 0.4, p.z); c.lookAt(camPos);
+    // 變成貓時鏡頭轉到斜前方並靠近,看得到自己戴上頭套,也不會被抓人的貓擋住
+    const kit = s.self.cat && p.alive, va = input.yaw + (kit ? Math.PI - 0.75 : 0), far = kit ? 2.5 : 3.6, k = cam.dead, bx = Math.sin(va), bz = Math.cos(va), ty = Math.max(-2, p.y); let ex = bx * far * k, ez = bz * far * k; const hy = 1.3 + (kit ? 0.3 : 1.7) * k, hh = sweepWorld(s.arena, p.x, Math.max(0, ty) + 1.3, p.z, ex, hy - 1.3, ez, 0.35, false); if (hh) { ex *= Math.max(0.15, hh.t - 0.08); ez *= Math.max(0.15, hh.t - 0.08); }
+    c.position.set(p.x + ex, Math.max(0.6, ty + hy), p.z + ez); camPos.set(p.x, ty + (kit ? 0.62 : 0.4), p.z); c.lookAt(camPos);
   }
 }
 
@@ -236,16 +243,17 @@ function loop(now: number): void {
   }
   const s = session; if (!s) return;
   if (paused && !room) { stage.render(0, s.frame, s.bands, null); return; }
-  const me0 = s.frame.players[s.me]; const on = playing && !paused && s.rules !== 'bomb' ? input.assist(dt, me0, s.frame.players, s.arena) : -1;
+  const me0 = s.frame.players[s.me]; const on = playing && !paused && s.rules !== 'bomb' && s.rules !== 'cat' ? input.assist(dt, me0, s.frame.players, s.arena) : -1;
   for (const e of s.update(dt, input.read())) onEvent(e, s);
   const f = s.frame, me = f.players[s.me];
-  if (f.bomb) { boom.update(dt, f, s.me); hud.inReach = playing && s.self.bomb && s.self.stun <= 0 && f.players.some((q) => q.id !== s.me && q.alive && q.connected && !f.bomb!.immune[q.id] && reach(s.arena, { x: me.x, y: me.y, z: me.z, yaw: input.yaw }, q) >= 0); }
+  const tag = tagOf(f.bomb, f.cat);
+  if (tag) { boom.update(dt, f, s.me); hud.inReach = playing && (s.self.bomb || s.self.cat) && s.self.stun <= 0 && f.players.some((q) => q.id !== s.me && q.alive && (f.cat || q.connected) && !tag.safe(q.id) && reach(s.arena, { x: me.x, y: me.y, z: me.z, yaw: input.yaw }, q) >= 0); }
   if (f.phase === 'countdown') { const n = Math.ceil(f.countdown); if (n !== lastCount && n > 0) { lastCount = n; hud.say(String(n), 'count', 1); sfx.play('tick', 0.6); } }
   if (f.phase === 'bell' && s.rules === 'timed') { const n = Math.ceil(f.time); if (n !== lastSec && n <= 5 && n > 0) sfx.play('tick', 0.7); lastSec = n; }
   placeCamera(dt, s); sfx.listener(stage.camera.position.x, 1.4, stage.camera.position.z, input.yaw);
   const charging = playing && me.alive && s.self.charging; sfx.tension(charging ? Math.max(0.02, s.self.charge) : 0); const full = charging && s.self.charge >= 1; if (full && !wasFull) { sfx.play('full', 0.5); navigator.vibrate?.(14); } wasFull = full;
   const fp = stage.hideId === s.me && playing; hud.root.classList.toggle('dead', !fp); hud.root.classList.toggle('spec', !!spec && playing);
-  stage.render(dt, f, s.bands, fp ? { id: s.me, alive: me.alive, charging: s.self.charging, charge: s.self.charge, speed: Math.hypot(me.vx, me.vz), dodging: me.dodging, yaw: input.yaw, pitch: input.pitch, bell: f.phase === 'bell', ammo: s.self.ammo, bomb: s.rules === 'bomb' ? (s.self.bomb ? 'hold' : 'free') : undefined } : null);
+  stage.render(dt, f, s.bands, fp ? { id: s.me, alive: me.alive, charging: s.self.charging, charge: s.self.charge, speed: Math.hypot(me.vx, me.vz), dodging: me.dodging, yaw: input.yaw, pitch: input.pitch, bell: f.phase === 'bell', ammo: s.self.ammo, bomb: tag ? (s.self.bomb || s.self.cat ? 'hold' : 'free') : undefined } : null);
   if (playing) hud.drops(fp ? pins(f, me) : []);
   if (playing) hud.update(dt, f, s, on, room ? room.ping : null, settings.fps ? `${fps} FPS${room && s instanceof NetSession ? '  ' + s.info(room.ping) : ''}` : '');
   if (!room && !soloResult && s.results()) { soloResult = true; const r = s.results()!; playing = false; input.enabled = false; setTimeout(() => { if (session === s) showResult(r); }, 1100); }

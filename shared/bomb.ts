@@ -18,6 +18,21 @@ export interface BombView {
   immune: boolean[];
 }
 
+/** 貓咪感染的公開狀態 */
+export interface CatView {
+  /** 誰戴著貓咪頭套 */
+  cats: boolean[];
+  /** 第幾回合(從 1 起)、共幾回合 */
+  round: number; rounds: number;
+  /** hide = 大家先跑、hunt = 開抓、gap = 回合結束的停頓 */
+  stage: 'hide' | 'hunt' | 'gap';
+  /** 這個階段還剩幾秒 */
+  left: number;
+}
+/** 誰正在抓人(炸彈持有者或貓),以及誰不能被拍 */
+export interface Tag { hunt: (id: number) => boolean; safe: (id: number) => boolean }
+export const tagOf = (bomb: BombView | null, cat: CatView | null): Tag | null => (bomb ? { hunt: (i) => bomb.holder === i, safe: (i) => bomb.immune[i] } : cat ? { hunt: (i) => cat.stage === 'hunt' && cat.cats[i], safe: (i) => cat.stage !== 'hunt' || cat.cats[i] } : null);
+
 interface Spot { x: number; y: number; z: number }
 /** 伸手拍得到對方嗎:依距離、面向、高低差與場景遮擋判斷。回傳 0 以上的分數(越小越順手),拍不到為 -1。 */
 export function reach(arena: Arena, h: Spot & { yaw: number }, q: Spot, extra = 0): number {

@@ -1,13 +1,13 @@
-import { BAL, BOMB, BOMB_BOTS, JAM, DT, TICK_RATE, type BombBotTuning, type Difficulty } from './config';
+import { BAL, BOMB, BOMB_BOTS, HIST, JAM, DT, TICK_RATE, type BombBotTuning, type Difficulty } from './config';
 import { navFor, type P3 } from './ai';
-import { reach } from './bomb';
+import { reach, tagOf } from './bomb';
 import { lineClear, pushOut } from './physics';
 import type { Cmd, Game, Player } from './sim';
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
- * 炸彈傳遞的 AI。只輸出與真人相同的操作(搖桿、視角、按鍵),速度與冷卻受同一套規則限制;
+ * 炸彈傳遞與貓咪感染的 AI:追人的一方(持有者、貓)與逃跑的一方。只輸出與真人相同的操作(搖桿、視角、按鍵),速度與冷卻受同一套規則限制;
  * 倒數只看 bombView() 公開的部分,不知道還沒公開的爆炸時間。
  */
 export class BombBrain {
@@ -26,15 +26,15 @@ export class BombBrain {
   /** 被干擾時的視線距離與誤差;err 每次思考重抽一次 */
   private sight = 99; private blur = 0; private err = [0, 1, 2, 3].map(() => ({ x: 0, z: 0 })); private mem = new Map<number, P3>();
   private sense(): void {
-    const j = this.g.bombView()!.jam, r = () => this.g.rand() * 2 - 1, mine = j?.kind === 'ink' && j.target === this.id;
+    const j = this.g.bombView()?.jam, r = () => this.g.rand() * 2 - 1, mine = j?.kind === 'ink' && j.target === this.id;
     this.sight = mine ? JAM.botInkSight : j?.kind === 'fog' ? JAM.botFogSight : 99; this.blur = mine ? JAM.botInkError : j?.kind === 'fog' ? JAM.botFogError : 0;
     for (const e of this.err) { e.x = r(); e.z = r(); }
   }
   /** 用延遲過的位置,模擬人類反應時間;受干擾時看不遠也看不準,看不到的人只記得最後的位置 */
   private seen(p: Player): P3 {
-    const i = (this.g.tick - Math.min(15, Math.round(this.t.reaction * TICK_RATE * 0.6)) + 128) % 16, me = this.g.players[this.id], q = { x: p.hx[i], y: p.hy[i], z: p.hz[i] }, d = Math.hypot(q.x - me.x, q.z - me.z), e = this.err[p.id];
+    const i = (this.g.tick - Math.min(15, Math.round(this.t.reaction * TICK_RATE * 0.6)) + HIST * 8) % HIST, me = this.g.players[this.id], q = { x: p.hx[i], y: p.hy[i], z: p.hz[i] }, d = Math.hypot(q.x - me.x, q.z - me.z), e = this.err[p.id];
     if (d <= this.sight) { this.mem.set(p.id, q); return this.blur ? { x: q.x + e.x * this.blur, y: q.y, z: q.z + e.z * this.blur } : q; }
-    if (p.bomb && d < JAM.botHear) return { x: q.x + e.x * JAM.botHearError, y: q.y, z: q.z + e.z * JAM.botHearError };
+    if ((p.bomb || p.cat) && d < JAM.botHear) return { x: q.x + e.x * JAM.botHearError, y: q.y, z: q.z + e.z * JAM.botHearError };
     return this.mem.get(p.id) ?? { x: q.x + e.x * 8, y: 0, z: q.z + e.z * 8 };
   }
 
@@ -42,9 +42,9 @@ export class BombBrain {
     const g = this.g, me = g.players[this.id], rnd = g.rand, T = this.t, cmd: Cmd = { seq: ++this.seq, mx: 0, mz: 0, yaw: me.yaw, pitch: me.pitch * 0.9, btn: 0 };
     if (!me.alive || g.frozen || me.stun > 0) { this.thinkT = 0; this.planT = 0; this.idleT = 0; this.wantYaw = me.yaw; return cmd; }
     this.thinkT -= DT; this.planT -= DT; this.pauseT -= DT; this.dodgeT -= DT; this.glanceT -= DT; this.heldT += DT;
-    if (me.bomb !== this.held) { this.held = me.bomb; this.heldT = 0; this.planT = 0; this.thinkT = 0; this.nearT = 0; this.target = -1; this.pauseT = T.reaction * (0.7 + rnd() * 0.6); }
-    const v = g.bombView()!, holder = v.holder >= 0 && v.holder !== this.id ? g.players[v.holder] : null;
-    if (this.thinkT <= 0) { this.thinkT = T.think * (0.8 + rnd() * 0.5); this.sense(); if (me.bomb) this.chase(me, v.left, v.immune); else this.flee(me, holder); }
+    const hunting = me.bomb || me.cat; if (hunting !== this.held) { this.held = hunting; this.heldT = 0; this.planT = 0; this.thinkT = 0; this.nearT = 0; this.target = -1; this.pauseT = T.reaction * (0.7 + rnd() * 0.6); }
+    const v = this.view(), holder = hunting ? null : this.threat(me);
+    if (this.thinkT <= 0) { this.thinkT = T.think * (0.8 + rnd() * 0.5); this.sense(); if (hunting) this.chase(me, v.left, v.immune); else this.flee(me, holder); }
 
     // ---- 移動 ----
     let wx = 0, wz = 0, far = 0;
@@ -54,13 +54,13 @@ export class BombBrain {
       if (far < (Math.abs(this.way.y - me.y) > 0.2 ? 0.08 : this.direct ? 0.9 : 0.5)) { wx = wz = 0; } else { wx /= far; wz /= far; }
     }
     // 沒在逃命時慢慢晃,留一點餘裕
-    const calm = !me.bomb && (!holder || Math.hypot(holder.x - me.x, holder.z - me.z) > 12) ? 0.62 : 1; wx *= calm; wz *= calm;
+    const calm = !hunting && (!holder || Math.hypot(holder.x - me.x, holder.z - me.z) > 12) ? 0.62 : 1; wx *= calm; wz *= calm;
     if ((wx || wz) && far > 0.6) { if (Math.hypot(me.x - this.anchor.x, me.z - this.anchor.z) > 1) { this.anchor = { x: me.x, z: me.z }; this.idleT = 0; } else if ((this.idleT += DT) > 1.1) { this.idleT = 0; this.wander(me, 6); this.planT = 0.8; this.direct = false; } } else this.idleT = 0;
 
     // ---- 拍擊:面向對方、距離夠近,而且過了反應時間才出手 ----
-    if (me.bomb) {
+    if (hunting) {
       const q = g.players[this.target];
-      if (q?.alive) {
+      if (q?.alive && !v.immune[q.id]) {
         const s = this.seen(q), d = Math.hypot(s.x - me.x, s.z - me.z), urge = v.left >= 0 ? 1 - v.left / BOMB.revealSeconds : 0;
         this.nearT = d < BOMB.passRange + 0.3 ? this.nearT + DT : 0;
         // 人會預判:把看到的位置加上對方目前的跑動
@@ -83,7 +83,7 @@ export class BombBrain {
     if (this.swing > 0) { this.swing--; cmd.btn |= 1; }
 
     // ---- 視角:有轉速上限 ----
-    const q = me.bomb ? g.players[this.target] : null, near = q?.alive ? this.seen(q) : null;
+    const q = hunting ? g.players[this.target] : null, near = q?.alive ? this.seen(q) : null;
     if (near && Math.hypot(near.x - me.x, near.z - me.z) < 5) this.wantYaw = Math.atan2(-(near.x - me.x), -(near.z - me.z));
     else if (this.glanceT > 0 && holder) this.wantYaw = Math.atan2(-(holder.x - me.x), -(holder.z - me.z));
     else if (wx || wz) this.wantYaw = Math.atan2(-wx, -wz);
@@ -92,14 +92,21 @@ export class BombBrain {
     return cmd;
   }
 
-  /** 持有炸彈:挑最好追的人,沿路線接近;倒數公開後越來越急 */
+  /** 目前公開的局面:倒數(貓咪模式為回合最後幾秒)與不能拍的人 */
+  private view(): { left: number; immune: boolean[] } { const g = this.g, b = g.bombView(), c = g.catView(), t = tagOf(b, c)!; return { left: b ? b.left : c!.left <= BOMB.revealSeconds ? c!.left : -1, immune: g.players.map((p) => t.safe(p.id)) }; }
+  /** 最近的追兵 */
+  private threat(me: Player): Player | null { let best: Player | null = null, bd = Infinity; for (const p of this.g.players) if (p !== me && p.alive && (p.bomb || p.cat)) { const d = Math.hypot(p.x - me.x, p.z - me.z); if (d < bd) { bd = d; best = p; } } return best; }
+
+  /** 追人:挑最好追的人,沿路線接近;倒數公開後越來越急 */
   private chase(me: Player, left: number, immune: boolean[]): void {
     const g = this.g, T = this.t, urge = left >= 0 ? 1 - left / BOMB.revealSeconds : 0;
-    if (this.planT <= 0 || !g.players[this.target]?.alive) {
+    if (this.planT <= 0 || !g.players[this.target]?.alive || (me.cat && g.players[this.target].cat)) {
       this.planT = (1.6 - urge) * (0.7 + g.rand() * 0.6); let bs = Infinity; const old = this.target; this.target = -1;
       for (const q of g.players) {
-        if (q === me || !q.alive || !q.connected) continue;
-        const s = this.seen(q), d = Math.hypot(s.x - me.x, s.z - me.z), v = d + Math.abs(s.y - me.y) * 2 + (lineClear(g.arena, me.x, me.y + 1, me.z, s.x, s.y + 1, s.z) ? 0 : 3) + (immune[q.id] ? 6 : 0) + (q.id === old ? -2 : 0) + g.rand() * (4 - urge * 3);
+        if (q === me || !q.alive || (me.cat ? q.cat : !q.connected)) continue;
+        // 貓群分頭包抄,不要全部追同一個
+        let mate = 0; if (me.cat) for (const o of g.players) if (o !== me && o.cat && o.alive && g.botTarget(o.id) === q.id) mate = 4;
+        const s = this.seen(q), d = Math.hypot(s.x - me.x, s.z - me.z), v = mate + d + Math.abs(s.y - me.y) * 2 + (lineClear(g.arena, me.x, me.y + 1, me.z, s.x, s.y + 1, s.z) ? 0 : 3) + (immune[q.id] ? 6 : 0) + (q.id === old ? -2 : 0) + g.rand() * (4 - urge * 3);
         if (v < bs) { bs = v; this.target = q.id; }
       }
       if (g.rand() < T.blunder * (1 - urge) * 0.5) this.pauseT = 0.15 + g.rand() * 0.3 * (1.3 - T.chase);
@@ -130,6 +137,7 @@ export class BombBrain {
         if (!lineClear(g.arena, h.x, h.y + 1.2, h.z, n.x, n.y + 1.2, n.z)) v += 2.5;
         // 角落容易被堵住
         v -= Math.max(0, 3.5 - Math.min(n.x - g.arena.x0, g.arena.x1 - n.x)) + Math.max(0, 3.5 - Math.min(n.z - g.arena.z0, g.arena.z1 - n.z));
+        for (const q of g.players) if (q.cat && q !== holder && q.alive) v -= Math.max(0, 7 - Math.hypot(n.x - q.x, n.z - q.z)) * 1.6;
         for (const q of g.players) if (q !== me && q !== holder && q.alive) { const o = g.brain(q.id); v -= Math.max(0, 5 - Math.hypot(n.x - q.x, n.z - q.z)) * 0.7; if (o instanceof BombBrain && Math.hypot(o.goal.x - n.x, o.goal.z - n.z) < 4) v -= 4; }
         if (v > bs) { bs = v; best = n; }
       }

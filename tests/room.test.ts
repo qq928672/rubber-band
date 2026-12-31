@@ -24,12 +24,12 @@ describe('房間', () => {
   beforeEach(() => { vi.useFakeTimers(); }); afterEach(() => { vi.useRealTimers(); });
 
   it('玩法清單:指定、輪流與隨機', () => {
-    expect([0, 1, 2, 3].map((r) => nextRules('each', r))).toEqual(['survival', 'bomb', 'survival', 'bomb']); expect(nextRules('random', 0)).toBeNull(); expect(drawRules('bomb', 5)).toBe('bomb');
+    expect([0, 1, 2, 3].map((r) => nextRules('each', r))).toEqual(['survival', 'bomb', 'cat', 'survival']); expect(nextRules('random', 0)).toBeNull(); expect(drawRules('bomb', 5)).toBe('bomb');
     expect(new Set(Array.from({ length: 60 }, () => drawRules('random', 0)))).toEqual(new Set(PLAYLIST));
   });
   it('各玩一遍:按再來一局就換下一種,房主才能改玩法', async () => {
     const { ps } = await open('survival'); ps[1].say({ t: 'opts', pick: 'bomb' }); expect(ps[0].room.pick).toBe('survival'); ps[0].say({ t: 'opts', pick: 'each' }); expect(ps[1].room.pick).toBe('each'); ps[0].say({ t: 'opts', pick: '亂填' }); expect(ps[1].room.pick).toBe('each');
-    begin(ps); vi.advanceTimersByTime(20000); expect(ps[0].room.status).toBe('result'); expect(ps[0].room.next).toBe('bomb'); for (const p of ps) p.say({ t: 'again' }); expect(ps[0].starts.at(-1)).toBe('bomb'); expect(ps[1].room.rules).toBe('bomb'); expect(ps[1].room.next).toBe('survival');
+    begin(ps); vi.advanceTimersByTime(20000); expect(ps[0].room.status).toBe('result'); expect(ps[0].room.next).toBe('bomb'); for (const p of ps) p.say({ t: 'again' }); expect(ps[0].starts.at(-1)).toBe('bomb'); expect(ps[1].room.rules).toBe('bomb'); expect(ps[1].room.next).toBe('cat');
   });
   it('每秒 30 個快照、60 步物理,不受計時器誤差影響', async () => {
     const { ps } = await open('bomb', 2, false, 60); begin(ps); vi.advanceTimersByTime(1000); const a = ps[0].snaps.length, t0 = decodeSnapshot(ps[0].snaps[a - 1])!.tick; vi.advanceTimersByTime(10000); const n = ps[0].snaps.length - a, t1 = decodeSnapshot(ps[0].snaps.at(-1)!)!.tick;

@@ -53,6 +53,10 @@ export class Fx {
   /** 炸彈傳遞:引信火花、跑動煙霧、拍擊、爆炸 */
   fuse(x: number, y: number, z: number): void { this.emit(x, y, z, (Math.random() - 0.5) * 2.4, 0.6 + Math.random() * 1.8, (Math.random() - 0.5) * 2.4, 0.3 + Math.random() * 0.2, 0.09, SPARK, 6, 1.5); }
   soot(x: number, y: number, z: number): void { this.emit(x + (Math.random() - 0.5) * 0.3, y + 0.2 + Math.random() * 0.8, z + (Math.random() - 0.5) * 0.3, 0, 0.7, 0, 0.55, 0.34, SOOT, -0.4, 3); if (Math.random() < 0.5) this.emit(x, y + 0.15, z, (Math.random() - 0.5) * 2, 1.4, (Math.random() - 0.5) * 2, 0.35, 0.09, EMBER, 7, 1); }
+  /** 腳邊往後掠的細氣流;k 0~1 為強度 */
+  wind(x: number, y: number, z: number, vx: number, vz: number, k: number): void { const l = Math.hypot(vx, vz) || 1, s = (Math.random() - 0.5) * 0.7, ux = vx / l, uz = vz / l; this.emit(x - ux * 0.3 - uz * s, y + 0.08 + Math.random() * 0.34, z - uz * 0.3 + ux * s, -ux * 1.6, 0.25, -uz * 1.6, 0.26 + 0.16 * k, 0.1 + 0.1 * k, WIND, 0, 2.5); }
+  /** 戴上頭套時蹦出的一圈毛球 */
+  fluff(x: number, y: number, z: number): void { this.burst(16, x, y, z, 4.2, 0.6, 0.24, FLUFF, undefined, 3); this.ring(x, y, z, Y, 1.6, 0.34, 0xffd9a0, 0.8); }
   pass(x: number, y: number, z: number): void { this.burst(10, x, y, z, 4.5, 0.32, 0.12, SPARK, undefined, 5); }
   boom(x: number, y: number, z: number): void { this.burst(26, x, y + 0.9, z, 11, 0.7, 0.17, SPARK, undefined, 13); this.burst(14, x, y + 0.7, z, 7, 0.8, 0.2, EMBER, undefined, 10); this.ring(x, y + 0.06, z, Y, 5.2, 0.5, 0xffb04a, 0.9); this.ring(x, y + 0.08, z, Y, 3.4, 0.38, 0xfff0d0, 0.7); }
 
@@ -71,4 +75,4 @@ export class Fx {
     for (const r of this.rings) if (r.t < r.d) { r.t += dt; const u = Math.min(1, r.t / r.d); r.m.scale.setScalar(r.s * (0.25 + 0.75 * (1 - (1 - u) ** 3))); r.m.material.opacity = r.o * (1 - u) ** 1.4; if (u >= 1) r.m.visible = false; }
   }
 }
-const RING = new THREE.RingGeometry(0.4, 0.5, 40), Z = new THREE.Vector3(0, 0, 1), Y = new THREE.Vector3(0, 1, 0), D = new THREE.Vector3(), SPARK = new THREE.Color(0xffd97a), DUST = new THREE.Color(0xe6cfa8), FILM = new THREE.Color(0xbfeaff), WHITE = new THREE.Color(0xffffff), SOOT = new THREE.Color(0x4a4340), EMBER = new THREE.Color(0xff6a24), INK = new THREE.Color(0x12142c);
+const RING = new THREE.RingGeometry(0.4, 0.5, 40), Z = new THREE.Vector3(0, 0, 1), Y = new THREE.Vector3(0, 1, 0), D = new THREE.Vector3(), SPARK = new THREE.Color(0xffd97a), DUST = new THREE.Color(0xe6cfa8), FILM = new THREE.Color(0xbfeaff), WHITE = new THREE.Color(0xffffff), SOOT = new THREE.Color(0x4a4340), EMBER = new THREE.Color(0xff6a24), INK = new THREE.Color(0x12142c), WIND = new THREE.Color(0xfff3dc), FLUFF = new THREE.Color(0xffc887);

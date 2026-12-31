@@ -28,13 +28,13 @@ export interface HandState { alive: boolean; charging: boolean; charge: number; 
 export class FirstPersonHands {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(48, 1, 0.02, 4);
-  private L: Hand; private R: Hand; private band: BandMesh; private team = -1; private sleeve: THREE.MeshLambertMaterial; private bandMat: THREE.MeshLambertMaterial;
+  private L: Hand; private R: Hand; private band: BandMesh; private team = -1; private skin: THREE.MeshLambertMaterial; private sleeve: THREE.MeshLambertMaterial; private bandMat: THREE.MeshLambertMaterial;
   private sling = new THREE.Group(); private rig = new THREE.Group(); private mount = new THREE.Group();
   private draw = 0; private shotT = 9; private shotP = 0; private walk = 0; private bob = 0; private sway = new THREE.Vector2(); private last = { yaw: 0, pitch: 0 }; private hitV = 0; private hitX = 0; private dodgeT = 9; private dodgeSide = 0; private down = 0; private ready = 1;
   private apexSnap = new THREE.Vector3();
 
   constructor() {
-    const skin = new THREE.MeshLambertMaterial({ color: SKIN }), cuff = new THREE.MeshLambertMaterial({ color: 0xf7f3e8 });
+    const skin = (this.skin = new THREE.MeshLambertMaterial({ color: SKIN })), cuff = new THREE.MeshLambertMaterial({ color: 0xf7f3e8 });
     this.sleeve = new THREE.MeshLambertMaterial({ color: 0xffffff }); this.bandMat = new THREE.MeshLambertMaterial({ emissive: 0x20140a });
     this.L = new Hand(skin, this.sleeve, cuff); this.R = new Hand(skin, this.sleeve, cuff); this.band = new BandMesh(this.bandMat);
     const S = slingGeometry(1, 18); this.sling.add(new THREE.Mesh(S.wood, new THREE.MeshLambertMaterial({ color: 0xa8683a })), new THREE.Mesh(S.wrap, this.sleeve)); this.sling.children.forEach((o) => (o.frustumCulled = false));
@@ -43,6 +43,8 @@ export class FirstPersonHands {
     this.scene.add(new THREE.HemisphereLight(0xfff2dc, 0x9a6a42, 1.9)); const d = new THREE.DirectionalLight(0xffdcae, 2.3); d.position.set(-1.2, 2, 1); this.scene.add(d);
   }
   setTeam(t: number): void { if (t === this.team) return; this.team = t; const c = new THREE.Color(TEAM[t]); this.sleeve.color.copy(c); this.bandMat.color.copy(c).lerp(new THREE.Color(0xd9b06a), 0.35); }
+  /** 變成貓:手也換成橘貓的顏色 */
+  setCat(on: boolean): void { this.skin.color.setHex(on ? 0xf2a950 : SKIN); }
   onShot(power: number): void { this.shotT = 0; this.shotP = power; this.ready = 0; }
   private slapT = 9; private raise = 0;
   onSlap(): void { this.slapT = 0; }

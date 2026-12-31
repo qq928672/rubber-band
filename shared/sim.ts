@@ -1,8 +1,8 @@
-import { BAL, BOMB, JAM, BOT_NAMES, DEFAULT_RULES, DT, ITEMS, ITEM_KINDS, TICK_RATE, type Ammo, type Difficulty, type ItemEffect, type JamKind, type ItemKind, type Mode, type Rules } from './config';
+import { BAL, BOMB, CAT, HIST, JAM, rushScale, BOT_NAMES, DEFAULT_RULES, DT, ITEMS, ITEM_KINDS, TICK_RATE, type Ammo, type Difficulty, type ItemEffect, type JamKind, type ItemKind, type Mode, type Rules } from './config';
 import { buildArena, type Arena } from './arena';
 import { bandDamage, bandRadius, groundAt, launchBand, pushOut, shotSpread, stepBand, sweepPlayer, lineClear, type Band } from './physics';
 import { BotBrain, navFor } from './ai';
-import { reach, type BombView, type Jam } from './bomb';
+import { reach, type BombView, type CatView, type Jam } from './bomb';
 import { BombBrain } from './bombAi';
 
 export const BTN_FIRE = 1;
@@ -27,6 +27,10 @@ export interface Body {
   btn: number;
   /** 炸彈傳遞:此模式的操作(射擊鍵改為拍擊)、正持有炸彈、被炸暈的剩餘秒數 */
   tag: boolean; bomb: boolean; stun: number;
+  /** 貓咪感染:戴著頭套,可以拍人 */
+  cat: boolean;
+  /** 追人時的移動倍率:目前值,以及由伺服器決定、要平滑靠近的目標值 */
+  boost: number; rush: number;
 }
 /** air = 距離落地的秒數,0 = 已落地可拾取 */
 export interface Item { id: number; k: ItemKind; x: number; y: number; z: number; air: number }
@@ -39,11 +43,15 @@ export interface Player extends Body {
   queue: Cmd[]; credits: number; starve: number; lastSeq: number;
   /** 射擊者畫面落後伺服器的 tick 數(延遲補償用) */
   viewLag: number;
+  /** 玩家送出最近一筆操作時,畫面正播到哪個 tick(-1 = 未知,改用 viewLag)。伺服器據此算出含網路來回的真正落後量 */
+  view: number;
   hx: Float32Array; hy: Float32Array; hz: Float32Array;
   /** 剩餘命數、出局 tick(-1 = 仍在場)、離線秒數 */
   lives: number; out: number; gone: number;
   /** 炸彈傳遞:剛傳出去的免疫秒數、這次拍擊還剩多久有效 */
   immune: number; slapT: number;
+  /** 貓咪感染:累計沒被抓到的秒數 */
+  safe: number;
 }
 
 export type GameEvent =
@@ -69,6 +77,10 @@ export type GameEvent =
   | { e: 'defuse'; v: number }
   /** 干擾事件開始:v = 被潑墨水的人,煙霧為 -1 */
   | { e: 'jam'; k: JamKind; v: number }
+  /** 貓咪感染:新回合(n 第幾回合、v 第一隻貓)、v 被 f 抓到而變成貓、回合結束(w 撐過的人) */
+  | { e: 'round'; n: number; v: number }
+  | { e: 'turn'; v: number; f: number; p: [number, number, number] }
+  | { e: 'safe'; w: number[] }
   | { e: 'phase'; s: Phase };
 export type Phase = 'countdown' | 'play' | 'bell' | 'over';
 
@@ -78,7 +90,7 @@ export interface ResultRow { id: number; name: string; bot: boolean; score: numb
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 export function newBody(): Body {
-  return { x: 0, y: 0, z: 0, vx: 0, vz: 0, kx: 0, kz: 0, vy: 0, yaw: 0, pitch: 0, charge: 0, charging: false, fireCd: 0, dodgeCd: 0, dodgeT: 0, ddx: 0, ddz: 0, inv: 0, fast: 0, slow: 0, shield: 0, ghost: 0, ammo: 0, ammoN: 0, alive: true, falling: false, btn: 0, tag: false, bomb: false, stun: 0 };
+  return { x: 0, y: 0, z: 0, vx: 0, vz: 0, kx: 0, kz: 0, vy: 0, yaw: 0, pitch: 0, charge: 0, charging: false, fireCd: 0, dodgeCd: 0, dodgeT: 0, ddx: 0, ddz: 0, inv: 0, fast: 0, slow: 0, shield: 0, ghost: 0, ammo: 0, ammoN: 0, alive: true, falling: false, btn: 0, tag: false, bomb: false, stun: 0, cat: false, boost: 1, rush: 1 };
 }
 
 export interface StepOut { fired: number; kind: Ammo; dodged: boolean; fell: boolean; slap: boolean }
@@ -92,6 +104,7 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
     p.dodgeCd = Math.max(0, p.dodgeCd - DT);
     p.inv = Math.max(0, p.inv - DT);
     p.fast = Math.max(0, p.fast - DT); p.slow = Math.max(0, p.slow - DT); p.shield = Math.max(0, p.shield - DT); p.ghost = Math.max(0, p.ghost - DT);
+    p.boost += Math.max(-BOMB.rushRate * DT, Math.min(BOMB.rushRate * DT, p.rush - p.boost));
   }
   const pressed = cmd.btn & ~p.btn;
   p.btn = cmd.btn;
@@ -110,12 +123,12 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
     if (pressed & BTN_DODGE && p.dodgeCd <= 0) {
       const l = Math.hypot(wx, wz);
       if (l > 0.2) { p.ddx = wx / l; p.ddz = wz / l; } else { p.ddx = sy; p.ddz = cy; }
-      p.dodgeT = BAL.dodgeSeconds; p.dodgeCd = BAL.dodgeCooldown; p.inv = Math.max(p.inv, BAL.dodgeInvuln);
+      p.dodgeT = BAL.dodgeSeconds; p.dodgeCd = p.cat ? CAT.dodgeCooldown : BAL.dodgeCooldown; p.inv = Math.max(p.inv, BAL.dodgeInvuln);
       out.dodged = true;
     }
     // 蓄力與放開
     if (p.tag) {
-      if (pressed & BTN_FIRE && p.bomb && p.fireCd <= 0) { out.slap = true; p.fireCd = BOMB.passCooldown; }
+      if (pressed & BTN_FIRE && (p.bomb || p.cat) && p.fireCd <= 0) { out.slap = true; p.fireCd = p.cat ? CAT.slapCooldown : BOMB.passCooldown; }
     } else if (cmd.btn & BTN_FIRE) {
       if (!p.charging && p.fireCd <= 0) { p.charging = true; p.charge = 0; }
       else if (p.charging) p.charge = Math.min(BAL.maxChargeSeconds, p.charge + DT);
@@ -130,7 +143,7 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
   } else { p.charging = false; p.charge = 0; }
 
   // 水平移動:加減速收斂,停步時有自然滑停
-  const speed = BAL.moveSpeed * (p.charging ? BAL.chargeMoveScale : 1) * (p.fast > 0 ? ITEMS.fastScale : 1) * (p.slow > 0 ? ITEMS.slowScale : 1) * (p.bomb ? BOMB.holderSpeed : 1);
+  const speed = BAL.moveSpeed * (p.charging ? BAL.chargeMoveScale : 1) * (p.fast > 0 ? ITEMS.fastScale : 1) * (p.slow > 0 ? ITEMS.slowScale : 1) * p.boost;
   const tx = wx * speed, tz = wz * speed;
   const rate = (wx * wx + wz * wz > 0.01 ? BAL.accel : BAL.decel) * DT;
   const ex = tx - p.vx, ez = tz - p.vz, el = Math.hypot(ex, ez);
@@ -179,7 +192,6 @@ export function stepBody(p: Body, cmd: Cmd, arena: Arena, bell: boolean, frozen:
   return out;
 }
 
-const HIST = 16;
 
 export class Game {
   readonly arena: Arena;
@@ -208,8 +220,9 @@ export class Game {
   readonly mode: Mode;
   readonly rand: () => number;
 
-  constructor(mode: Mode, seats: Seat[], rand: () => number = Math.random, rules: Rules = DEFAULT_RULES, seconds: number = rules === 'bomb' ? BOMB.matchSeconds : BAL.matchSeconds) {
+  constructor(mode: Mode, seats: Seat[], rand: () => number = Math.random, rules: Rules = DEFAULT_RULES, seconds: number = rules === 'bomb' ? BOMB.matchSeconds : rules === 'cat' ? CAT.roundSeconds[mode] : BAL.matchSeconds) {
     this.mode = mode; this.rand = rand; this.rules = rules; this.time = rules === 'survival' ? 0 : seconds; if (rules === 'bomb') { this.itemsOn = false; this.jamT = Math.max(JAM.first, JAM.everyMin + rand() * (JAM.everyMax - JAM.everyMin)); }
+    if (rules === 'cat') { this.itemsOn = false; this.time = this.catLen = seconds; }
     this.arena = buildArena(mode);
     seats.forEach((s, id) => {
       const sp = this.arena.spawns[id];
@@ -218,11 +231,11 @@ export class Game {
         id, name: s.name || BOT_NAMES[id], bot: s.bot, connected: true,
         hp: BAL.maxHp, score: 0, kos: 0, deaths: 0, damage: 0, shots: 0, hits: 0, streak: 0,
         respawnT: 0, protect: false, lastHitBy: -1, lastHitTick: -9999,
-        queue: [], credits: 0, starve: 0, lastSeq: 0, viewLag: 0,
-        lives: rules === 'bomb' ? BOMB.lives : BAL.lives, out: -1, gone: 0, tag: rules === 'bomb', immune: 0, slapT: 0,
+        queue: [], credits: 0, starve: 0, lastSeq: 0, viewLag: 0, view: -1,
+        lives: rules === 'bomb' ? BOMB.lives : BAL.lives, out: -1, gone: 0, tag: rules === 'bomb' || rules === 'cat', immune: 0, slapT: 0, safe: 0,
         hx: new Float32Array(HIST).fill(sp.x), hy: new Float32Array(HIST), hz: new Float32Array(HIST).fill(sp.z),
       });
-      this.bots.push(!s.bot ? null : rules === 'bomb' ? new BombBrain(this, id, s.difficulty ?? 'normal') : new BotBrain(this, id, s.difficulty ?? 'normal'));
+      this.bots.push(!s.bot ? null : rules === 'bomb' || rules === 'cat' ? new BombBrain(this, id, s.difficulty ?? 'normal') : new BotBrain(this, id, s.difficulty ?? 'normal'));
     });
   }
 
@@ -257,7 +270,7 @@ export class Game {
         this.time = Math.max(0, this.time - DT);
         if (this.time < 1e-6) { this.finish(); return; }
         if (this.phase === 'play' && this.time <= BAL.bellSeconds) this.setPhase('bell');
-      } else if (this.rules === 'bomb' ? this.bombClock() : this.survival()) return;
+      } else if (this.rules === 'bomb' ? this.bombClock() : this.rules === 'cat' ? this.catClock() : this.survival()) return;
     }
 
     for (const p of this.players) {
@@ -283,7 +296,7 @@ export class Game {
     const hi = this.tick % HIST;
     for (const p of this.players) { p.hx[hi] = p.x; p.hy[hi] = p.y; p.hz[hi] = p.z; }
 
-    if (!this.frozen && this.rules === 'bomb') this.stepBomb();
+    if (!this.frozen && this.rules === 'bomb') this.stepBomb(); if (!this.frozen && this.rules === 'cat') this.stepCat();
     if (!this.frozen) { this.stepBands(); if (this.itemsOn) this.stepItems(); }
     for (const p of this.players) {
       if (p.protect && p.inv <= 0) p.protect = false;
@@ -327,7 +340,7 @@ export class Game {
     return false;
   }
   /** 唯一能改變持有者的地方,保證同時最多一人持有 */
-  private setHolder(id: number): void { this.bomb.holder = id; for (const p of this.players) { p.bomb = p.id === id; if (!p.bomb) p.slapT = 0; } }
+  private setHolder(id: number): void { this.bomb.holder = id; for (const p of this.players) { p.bomb = p.id === id; if (!p.bomb) { p.slapT = 0; p.rush = 1; } } }
   private stepBomb(): void {
     const b = this.bomb;
     for (const p of this.players) p.immune = Math.max(0, p.immune - DT);
@@ -346,7 +359,7 @@ export class Game {
     if (!able.includes(h) || able.length < 2) { this.setHolder(-1); b.stage = 'gap'; b.t = BOMB.gapSeconds; this.events.push({ e: 'defuse', v: h.id }); return; }
     // 先判定拍擊再扣引信:最後一刻拍到就算傳出去
     if (h.slapT > 0) { h.slapT -= DT; const q = this.slapTarget(h); if (q) this.passBomb(h, q); }
-    b.fuse -= DT;
+    b.fuse -= DT; const v = this.players[b.holder]; v.rush = rushScale(b.fuse <= BOMB.revealSeconds ? b.fuse : -1);
     if (b.fuse <= 0) this.explode(this.players[b.holder]);
   }
   /** 干擾事件:同時最多一種;爆炸動畫與結算期間不觸發新的。完全不碰炸彈倒數與傳遞判定。 */
@@ -365,13 +378,13 @@ export class Game {
   }
   /** 依持有者當時看到的畫面判定拍到誰;一次最多一人 */
   private slapTarget(h: Player): Player | null {
-    const i = (this.tick - Math.floor(Math.min(BAL.maxRewindTicks, h.viewLag)) + HIST * 8) % HIST;
+    const lag = Math.max(0, Math.min(BOMB.rewindTicks, Math.round(h.view >= 0 ? this.tick - h.view : h.viewLag))), i = (this.tick - lag + HIST * 8) % HIST;
     let best: Player | null = null, bs = Infinity;
     for (const q of this.players) {
-      if (q === h || !q.alive || !q.connected || q.immune > 0) continue;
-      const v = reach(this.arena, h, { x: q.hx[i], y: q.hy[i], z: q.hz[i] });
+      if (q === h || !q.alive || (h.cat ? q.cat : !q.connected || q.immune > 0)) continue;
+      const v = reach(this.arena, h, { x: q.hx[i], y: q.hy[i], z: q.hz[i] }, BOMB.passGrace);
       // 補償只補網路延遲:對方實際位置若已跑遠或躲到牆後就不算
-      if (v < 0 || v >= bs || Math.hypot(q.x - h.x, q.z - h.z) > BOMB.passRange + 1.2 || !lineClear(this.arena, h.x, h.y + 1.05, h.z, q.x, q.y + 1.05, q.z)) continue;
+      if (v < 0 || v >= bs || Math.hypot(q.x - h.x, q.z - h.z) > BOMB.passRange + Math.min(BOMB.rewindSlack, 0.4 + lag * DT * BAL.moveSpeed) || !lineClear(this.arena, h.x, h.y + 1.05, h.z, q.x, q.y + 1.05, q.z)) continue;
       if (q.inv > 0) { this.events.push({ e: 'evade', v: q.id, o: h.id }); h.slapT = 0; return null; }
       bs = v; best = q;
     }
@@ -388,15 +401,58 @@ export class Game {
     if (v.lives <= 0) { v.lives = 0; v.alive = false; v.out = this.tick; }
     this.events.push({ e: 'boom', v: v.id, l: v.lives, p: [r2(v.x), r2(v.y), r2(v.z)], d: [r2(dx), r2(dz)] });
   }
+
+  // ---------- 貓咪感染 ----------
+  private cat = { round: 0, stage: 'gap' as CatView['stage'], t: 0, order: [] as number[] }; private catLen = 0;
+  /** 測試局只給很短的時間時打一回合就結束 */
+  private get rounds(): number { return this.catLen < CAT.roundSeconds[this.mode] / 2 ? 1 : CAT.rounds[this.mode]; }
+  catView(): CatView | null {
+    if (this.rules !== 'cat') return null; const c = this.cat;
+    return { cats: this.players.map((p) => p.cat), round: Math.max(1, c.round), rounds: this.rounds, stage: c.stage, left: Math.max(0, c.stage === 'hunt' ? this.time : c.t) };
+  }
+  private catClock(): boolean {
+    this.absent(); const on = this.players.filter((p) => p.out < 0);
+    if (this.endT >= 0) { this.endT -= DT; if (this.endT < 0) { this.finish(); return true; } return false; }
+    if (on.length <= 1) { this.endT = BAL.endSeconds; return false; }
+    if (this.cat.stage === 'gap' && (this.cat.t -= DT) <= 0) { if (this.cat.round >= this.rounds) { this.finish(); return true; } this.newRound(on); }
+    return false;
+  }
+  /** 新回合:回到各自起點,輪到的人戴上頭套並等大家先跑 */
+  private newRound(on: Player[]): void {
+    const c = this.cat; c.round++; c.stage = 'hide'; c.t = CAT.hideSeconds; this.time = this.catLen;
+    // 每人輪流當第一隻貓;離線的人跳過
+    const ready = on.filter((p) => p.connected), pool = ready.length ? ready : on; c.order = c.order.filter((i) => pool.some((p) => p.id === i));
+    if (!c.order.length) { c.order = pool.map((p) => p.id); for (let i = c.order.length - 1; i > 0; i--) { const j = Math.floor(this.rand() * (i + 1)); [c.order[i], c.order[j]] = [c.order[j], c.order[i]]; } }
+    const first = this.players[c.order.shift()!];
+    if (c.round > 1) for (const p of on) { const s = this.arena.spawns[p.id]; Object.assign(p, newBody(), { x: s.x, z: s.z, yaw: s.yaw, btn: p.btn, tag: true }); p.slapT = 0; p.hx.fill(p.x); p.hy.fill(0); p.hz.fill(p.z); this.events.push({ e: 'spawn', v: p.id, x: p.x, z: p.z, yaw: p.yaw }); }
+    first.cat = true; first.stun = CAT.hideSeconds; this.pack(); this.events.push({ e: 'round', n: c.round, v: first.id });
+  }
+  private pack(): void { const cats = this.players.filter((p) => p.cat && p.alive), k = cats.length > 1 ? CAT.packScale : CAT.aloneScale; for (const p of this.players) p.rush = p.cat ? k : 1; }
+  private stepCat(): void {
+    const c = this.cat; if (this.endT >= 0 || c.stage === 'gap') return;
+    const on = this.players.filter((p) => p.alive);
+    if (c.stage === 'hide') { if ((c.t -= DT) > 0) return; c.stage = 'hunt'; }
+    // 貓都斷線了:這回合換一個人當,不讓大家空等
+    if (!on.some((p) => p.cat && p.gone <= BOMB.offlineSeconds)) { const q = on.filter((p) => !p.cat && p.connected); if (q.length > 1) this.infect(q[Math.floor(this.rand() * q.length)], -1); }
+    for (const h of on) if (h.cat && h.slapT > 0) { h.slapT -= DT; const q = this.slapTarget(h); if (q) { h.slapT = 0; h.kos++; h.score += CAT.catchPoints; this.infect(q, h.id); } }
+    const left = on.filter((p) => !p.cat); for (const p of left) p.safe += DT;
+    this.time = Math.max(0, this.time - DT); if (left.length && this.time > 1e-6) return;
+    const w = left.filter((p) => p.connected); for (const p of w) { p.score += CAT.safePoints; p.hits++; }
+    c.stage = 'gap'; c.t = CAT.gapSeconds; for (const p of this.players) p.slapT = 0; this.events.push({ e: 'safe', w: w.map((p) => p.id) });
+  }
+  private infect(p: Player, f: number): void { p.cat = true; p.deaths++; p.slapT = 0; p.dodgeT = 0; p.vx = p.vz = 0; p.stun = CAT.turnSeconds; this.pack(); this.events.push({ e: 'turn', v: p.id, f, p: [r2(p.x), r2(p.y), r2(p.z)] }); }
+  /** 測試用:直接開始抓人,指定誰是貓 */
+  setCats(...ids: number[]): void { this.cat.stage = 'hunt'; this.cat.round = Math.max(1, this.cat.round); for (const p of this.players) { p.cat = ids.includes(p.id); p.stun = 0; } this.pack(); }
+
   /** 測試用:直接指定持有者與引信 */
-  setBomb(id: number, fuse: number): void { this.bomb.stage = 'hold'; this.bomb.fuse = fuse; this.setHolder(id); }
+  setBomb(id: number, fuse: number): void { this.bomb.stage = 'hold'; this.bomb.fuse = fuse; this.setHolder(id); this.players[id].rush = rushScale(fuse <= BOMB.revealSeconds ? fuse : -1); }
 
   /** 主動離開或離線過久:直接出局 */
   forfeit(id: number): void {
     const p = this.players[id];
     if (!p || p.out >= 0 || this.rules === 'timed' || this.phase === 'over') return;
     p.lives = 0;
-    if (this.rules === 'bomb') { p.alive = false; p.out = this.tick; this.events.push({ e: 'ko', v: p.id, k: -1, pts: 0, fall: false, st: 0, b: 0, c: 0, p: [r2(p.x), r2(p.y), r2(p.z)], d: [0, 1] }); return; }
+    if (this.rules === 'bomb' || this.rules === 'cat') { p.alive = false; p.cat = false; p.out = this.tick; this.events.push({ e: 'ko', v: p.id, k: -1, pts: 0, fall: false, st: 0, b: 0, c: 0, p: [r2(p.x), r2(p.y), r2(p.z)], d: [0, 1] }); return; }
     if (p.alive) { p.lastHitBy = -1; this.knockOut(p, null); } else { p.out = this.tick; p.respawnT = 0; }
   }
 
@@ -581,6 +637,8 @@ export class Game {
     const rows = this.players.map((p) => ({ id: p.id, name: p.name, bot: p.bot, score: p.score, kos: p.kos, deaths: p.deaths, damage: p.damage, shots: p.shots, hits: p.hits, rank: 0, time: Math.max(0, Math.round(((p.out < 0 ? this.tick : p.out) * DT - BAL.countdownSeconds) * 10) / 10), lives: p.lives, order: this.rules === 'timed' ? 0 : p.out >= 0 ? p.out : this.rules === 'bomb' ? 1e9 + p.lives : Infinity }));
     // 炸彈傳遞:比剩餘生命,出局者比誰撐得久;生命相同就並列
     if (this.rules === 'bomb') { rows.sort((a, b) => b.order - a.order || a.id - b.id); rows.forEach((r, i) => { r.rank = i && rows[i - 1].order === r.order ? rows[i - 1].rank : i + 1; }); return rows.map(({ order: _o, ...r }) => r); }
+    // 貓咪感染:比分數,同分比沒被抓到的時間;中途離開的排最後
+    if (this.rules === 'cat') { const gone = (id: number) => (this.players[id].out >= 0 ? 1 : 0), sec = (id: number) => Math.round(this.players[id].safe * 10) / 10; rows.sort((a, b) => gone(a.id) - gone(b.id) || b.score - a.score || sec(b.id) - sec(a.id) || a.id - b.id); rows.forEach((r, i) => { const q = rows[i - 1]; r.time = sec(r.id); r.rank = q && gone(q.id) === gone(r.id) && q.score === r.score && sec(q.id) === sec(r.id) ? q.rank : i + 1; }); return rows.map(({ order: _o, ...r }) => r); }
     // 存活制先比誰撐得久,再比擊倒與傷害;計時制只比積分與傷害
     rows.sort((a, b) => (a.order === b.order ? 0 : b.order - a.order) || b.score - a.score || b.damage - a.damage || a.id - b.id);
     rows.forEach((r, i) => {

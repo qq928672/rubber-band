@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BAL, BOMB, JAM, DT, type Difficulty, type Mode } from '../shared/config';
-import { BTN_DODGE, BTN_FIRE, Game, type GameEvent } from '../shared/sim';
+import { BAL, BOMB, JAM, DT, rushScale, type Difficulty, type Mode } from '../shared/config';
+import { BTN_DODGE, BTN_FIRE, Game, newBody, stepBody, type GameEvent } from '../shared/sim';
 import { decodeSnapshot, encodeSnapshot } from '../shared/protocol';
 import { cmd, rng } from './util';
 
@@ -87,7 +87,7 @@ describe('炸彈傳遞', () => {
   });
   it('持有者斷線:收回重抽、不扣命;離線者不會被傳到,過久出局', () => {
     const g = make(4); g.setBomb(0, 12); g.players[0].connected = false; const ev = run(g, 60 * 4); expect(ev.filter((e) => e.e === 'defuse').length).toBe(1); expect(g.bombView()!.holder).toBeGreaterThan(0); expect(g.players[0].lives).toBe(3);
-    g.setBomb(1, 30); place(g, 1, -3, open.z, E); place(g, 0, -1.8, open.z); place(g, 2, 8, open.z); place(g, 3, 12, open.z); expect(run(g, 12, tap(1)).some((e) => e.e === 'pass')).toBe(false);
+    g.setBomb(1, 30); place(g, 1, -3, open.z, E); place(g, 0, -1.8, open.z); place(g, 2, 8, open.z); place(g, 3, 12, open.z); expect(run(g, 20, tap(1)).some((e) => e.e === 'pass')).toBe(false);
     g.players[0].connected = true; run(g, 30); expect(run(g, 12, tap(1)).some((e) => e.e === 'pass')).toBe(true);
     g.players[2].connected = false; run(g, 60 * 16); expect(g.players[2].alive).toBe(false); expect(g.players[2].lives).toBe(0);
   });
@@ -97,6 +97,25 @@ describe('炸彈傳遞', () => {
   it('此模式沒有橡皮筋與空投,翻滾照常', () => {
     const g = make(); const ev = run(g, 60 * 9, (_i, t) => ({ btn: (t % 20 < 10 ? BTN_FIRE : 0) | (t === 100 ? BTN_DODGE : 0), mz: 1 })); expect(ev.some((e) => e.e === 'shot' || e.e === 'drop')).toBe(false); expect(g.items.length).toBe(0); expect(ev.some((e) => e.e === 'dodge')).toBe(true);
   });
+});
+
+describe('危急加速', () => {
+  it('倒數公開前固定 1.05 倍,5/3/1 秒為 1.10/1.15/1.20,之間平滑且不超過上限', () => {
+    expect([-1, 20, 5.01, 5, 3, 1, 0].map((l) => +rushScale(l).toFixed(3))).toEqual([1.05, 1.05, 1.05, 1.1, 1.15, 1.2, 1.2]); let last = rushScale(5);
+    for (let l = 5; l > 0; l -= DT) { const v = rushScale(l); expect(v - last).toBeGreaterThanOrEqual(-1e-9); expect(v - last).toBeLessThan(0.002); expect(v).toBeLessThanOrEqual(1.2 + 1e-9); last = v; }
+  });
+  it('實際跑速符合倍率;每一格變化都很小,傳出後平滑降回,新持有者接手目前倍率且倒數不重置', () => {
+    const g = make(2, 3); g.setBomb(0, 8); let top = 0, step = 0, prev = 1; const at: Record<string, number> = {};
+    for (let t = 0; t < 60 * 7.4; t++) { g.players[0].x = -5; g.players[0].z = LANE; place(g, 1, 6, LANE); run(g, 1, (i) => (i ? {} : { mz: 1, yaw: E })); const p = g.players[0], v = Math.hypot(p.vx, p.vz) / BAL.moveSpeed; top = Math.max(top, v); step = Math.max(step, Math.abs(p.boost - prev)); prev = p.boost; for (const s of [6, 4.7, 2.95, 0.95]) if (Math.abs(8 - (t + 1) * DT - s) < DT / 2) at[s] = v; }
+    expect(at[6]).toBeCloseTo(1.05, 2); expect(at[4.7]).toBeCloseTo(1.1, 1); expect(at[2.95]).toBeCloseTo(1.15, 1); expect(at[0.95]).toBeCloseTo(1.2, 1); expect(top).toBeLessThanOrEqual(1.2001); expect(step).toBeLessThanOrEqual(BOMB.rushRate * DT + 1e-9);
+    const left = g.bombView()!.left; place(g, 0, -3, LANE, E); place(g, 1, -1.9, LANE, W); expect(run(g, 2, tap(0)).some((e) => e.e === 'pass')).toBe(true); expect(g.bombView()!.left).toBeCloseTo(left - 2 * DT, 5); expect(g.players[1].rush).toBeGreaterThan(1.19); expect(g.players[0].rush).toBe(1); expect(g.players[0].boost).toBeGreaterThan(1.1);
+    run(g, 20); expect(g.players[1].boost).toBeGreaterThan(1.05);
+  });
+  it('只影響跑速:翻滾、跳落、轉向與冷卻都不變;客戶端用快照能算出一模一樣的移動', () => {
+    const g = make(2, 5), roll = (b: number) => { const p = { ...newBody(), x: -5, z: LANE, tag: true, boost: b, rush: b }; let d = 0; for (let t = 0; t < 14; t++) { const x = p.x; stepBody(p, cmd(t + 1, { mz: 1, yaw: E, btn: BTN_DODGE }), g.arena, false, false); d += p.dodgeT > 0 ? p.x - x : 0; } return [d, p.dodgeCd]; }; expect(roll(1.2)).toEqual(roll(1));
+    g.setBomb(0, 5.4); place(g, 0, -6, LANE, E); run(g, 30, (i) => (i ? {} : { mz: 1 })); const s = decodeSnapshot(encodeSnapshot(g, 0))!.self!.body; for (let t = 0; t < 8; t++) stepBody(s, cmd(t, { mz: 1, yaw: g.players[0].yaw }), g.arena, false, false); run(g, 8, (i) => (i ? {} : { mz: 1 })); expect(Math.abs(s.x - g.players[0].x)).toBeLessThan(0.02);
+  });
+  it('墨水與煙霧期間照常加速', () => { const f = (jam?: 'ink' | 'fog') => { const g = make(2, 9); g.setBomb(0, 4); place(g, 0, -6, LANE, E); if (jam) g.startJam(jam, jam === 'ink' ? 0 : -1); run(g, 80, (i) => (i ? {} : { mz: 1 })); return g.players[0].x; }; expect(f('ink')).toBeCloseTo(f(), 5); expect(f('fog')).toBeCloseTo(f(), 5); });
 });
 
 describe('炸彈傳遞 AI', () => {

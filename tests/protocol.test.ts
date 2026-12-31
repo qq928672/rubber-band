@@ -12,7 +12,7 @@ describe('網路協定', () => {
     const g = duel(), pred = newBody(); Object.assign(pred, g.players[0], {}); const r = rng(5); let s = 0; const all: Cmd[] = [];
     for (let i = 0; i < 600; i++) {
       const c = cmd(++s, { yaw: qYaw(Math.sin(i / 40) * 3), pitch: qPitch(0.1), mx: qAxis(r() * 2 - 1), mz: qAxis(r()), btn: (i % 50 < 30 ? 1 : 0) | (i % 130 === 7 ? 2 : 0) });
-      all.push(c); const d = decodeInputs(encodeInputs([c], 6))!; expect(d.viewLag).toBe(6); expect(d.cmds[0].yaw).toBeCloseTo(c.yaw, 9);
+      all.push(c); const d = decodeInputs(encodeInputs([c], 6, 1234.5))!; expect(d.viewLag).toBe(6); expect(d.view).toBe(1234.5); expect(d.cmds[0].yaw).toBeCloseTo(c.yaw, 9);
       stepBody(pred, c, g.arena, g.bell, false); g.push(0, d.cmds[0]); g.step();
     }
     const snap = decodeSnapshot(encodeSnapshot(g, 0))!;

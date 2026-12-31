@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BandMesh } from './bandMesh';
 import { BOMB } from '../../../shared/config';
+import { catHood } from './catFx';
 import { TEAM, TEAM_CSS, type Quality } from './palette';
 import { TIP_X, TIP_Y, slingGeometry } from './sling';
 import { softDot } from './textures';
@@ -72,11 +73,13 @@ export class Character {
   private chargeW = 0; private recoil = 9; private flinch = new THREE.Vector3(); private flinchV = new THREE.Vector3(); private squash = 0;
   private koT = -1; private koDir = new THREE.Vector2(0, 1); private roll = -1; private rollDir = new THREE.Vector2(0, 1); private spawnT = 9; private tumble = 0; private fresh = true; private gy = 0;
   private legs: Leg[] = [{ side: -1, foot: V() }, { side: 1, foot: V() }];
-  private ghosts: { g: THREE.Group; m: THREE.MeshBasicMaterial; t: number }[] = []; private ghostClock = 0;
+  private ghosts: { g: THREE.Group; m: THREE.MeshBasicMaterial; t: number; a: number }[] = []; private ghostClock = 0;
   private tagKey = ''; private ctx: CanvasRenderingContext2D;
   readonly headPos = V();
   /** 炸彈傳遞:剩餘生命(-1 = 其他模式)、紅色描邊強度 */
   lives = -1; glow = 0;
+  /** 空手的模式(不拿彈弓、名牌不顯示血量)、是否戴著貓咪頭套、危急加速的殘影強度 0~1 */
+  bare = false; cat = false; rush = 0; private hood: THREE.Mesh | null = null; private hoodT = 0; private q: Quality;
   /** 沾到墨水的程度與煙霧中名牌的可見度,由 JamFx 設定 */
   ink = 0; fade = 1; private soot = 0; private daze = -1; private slapT = 9; private hull: { g: THREE.Group; m: THREE.ShaderMaterial } | null = null;
   get groundY(): number { return this.gy; }
@@ -90,7 +93,7 @@ export class Character {
   readonly team: number;
 
   constructor(team: number, q: Quality) {
-    this.team = team;
+    this.team = team; this.q = q;
     const P = parts(TEAM[team]);
     this.mat = q === 'low' ? new THREE.MeshLambertMaterial({ vertexColors: true }) : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68 });
     const mk = (k: string, g: THREE.BufferGeometry) => { const o = new THREE.Mesh(g, this.mat); o.castShadow = q === 'high'; o.frustumCulled = false; this.m[k] = o; this.list.push(o); this.inner.add(o); };
@@ -112,7 +115,7 @@ export class Character {
   onKo(dx: number, dz: number): void { this.koDir.set(dx, dz); if (this.koDir.lengthSq() < 0.1) this.koDir.set(Math.sin(this.hipYaw), Math.cos(this.hipYaw)); }
   onDodge(dx: number, dz: number): void { this.roll = 0; this.rollDir.set(dx, dz).normalize(); this.ghostClock = 0; }
   onSpawn(): void { this.stop = 0; this.off.set(0, 0, 0); this.spawnT = 0; this.koT = -1; this.fresh = true; this.tumble = 0; this.roll = -1; }
-  reset(): void { this.onSpawn(); this.spawnT = 9; this.soot = 0; this.daze = -1; this.glow = 0; this.ink = 0; this.fade = 1; this.lives = -1; if (this.hull) this.hull.g.visible = false; }
+  reset(): void { this.onSpawn(); this.spawnT = 9; this.soot = 0; this.daze = -1; this.glow = 0; this.ink = 0; this.fade = 1; this.lives = -1; this.bare = this.cat = false; this.rush = this.hoodT = 0; if (this.hull) this.hull.g.visible = false; }
 
   update(dt: number, p: PV, time: number, camera: THREE.Camera, tagThrough: boolean, hidden: boolean, ghost = false): void {
     if (this.stop > 0 && !hidden) { this.stop -= dt; if (this.stop > 0) return; this.off.set(this.root.position.x - p.x, 0, this.root.position.z - p.z); if (this.off.lengthSq() > 4) this.off.set(0, 0, 0); }
@@ -224,8 +227,8 @@ export class Character {
     const HL = this.m.haL, HR = this.m.haR; HL.position.copy(hl); HR.position.copy(hr); HL.quaternion.copy(qT); HR.quaternion.copy(qT);
     // 彈弓握在左手:平時隨身體擺動,瞄準時叉架正對射擊方向
     const SG = this.m.sling; e0.set(p.pitch * c - 0.15 - kick * 0.25, chest, 0.12 * (1 - c), 'YXZ'); SG.quaternion.copy(qT).slerp(qS.setFromEuler(e0), c * (1 - limp) * (1 - tuck)); SG.position.set(0, 0.115, -0.01).applyQuaternion(SG.quaternion).add(hl); SG.updateMatrix();
-    SG.visible = this.lives < 0;
-    const show = this.lives < 0 && this.koT < 0 && this.tumble <= 0 && (this.recoil > 0.22 || p.charging); this.band.mesh.visible = show;
+    SG.visible = !this.bare; this.wear(dt);
+    const show = !this.bare && this.koT < 0 && this.tumble <= 0 && (this.recoil > 0.22 || p.charging); this.band.mesh.visible = show;
     if (show) {
       t0.set(-TIP_X * SLING, TIP_Y * SLING, 0.01).applyMatrix4(SG.matrix); t1.set(TIP_X * SLING, TIP_Y * SLING, 0.01).applyMatrix4(SG.matrix);
       const apex = t3.copy(t0).add(t1).multiplyScalar(0.5).add(t4.set(0, -0.07, 0.03).applyQuaternion(SG.quaternion)).lerp(hr, smooth(c * 1.3)); this.band.stretch(t0, t1, apex, 0.021, c * charge, time);
@@ -237,8 +240,15 @@ export class Character {
     this.blob.position.set(p.x, p.y + 0.024, p.z); (this.blob.material as THREE.MeshBasicMaterial).opacity = hidden || p.falling || p.y < -0.1 || this.koT > 1.85 ? 0 : 0.5 * fade;
     this.root.updateMatrixWorld(true);
     this.headPos.set(p.x, p.y + 1.3, p.z);
-    this.trailGhosts(dt, roll >= 0 && !hidden); this.outline();
+    this.trailGhosts(dt, roll >= 0 && !hidden, body && this.q !== 'low' && speed > 4 ? this.rush : 0); this.outline();
     if (this.tag.visible) this.drawTag(p, camera, tagThrough);
+  }
+
+  /** 貓咪頭套:從上方套下來,蹦一下定位;摘下時縮小消失 */
+  private wear(dt: number): void {
+    this.hoodT = clamp(this.hoodT + (this.cat ? dt / 0.42 : -dt / 0.2), 0, 1); const H = this.m.head, k = this.hoodT; H.visible = k < 0.9; if (this.hood) this.hood.visible = k > 0; if (!k) return;
+    if (!this.hood) { this.hood = new THREE.Mesh(catHood(TEAM[this.team]), this.mat); this.hood.castShadow = this.q === 'high'; this.hood.frustumCulled = false; this.inner.add(this.hood); }
+    const h = this.hood, drop = this.cat ? 1 - smooth(k / 0.6) : 0, b = this.cat && k > 0.5 ? Math.sin((k - 0.5) * 2 * Math.PI) * 0.14 : 0; h.quaternion.copy(H.quaternion); h.position.set(0, drop * 0.75, 0).applyQuaternion(H.quaternion).add(H.position); h.scale.copy(H.scale).multiplyScalar(this.cat ? 0.6 + 0.4 * smooth(k / 0.6) : k); h.scale.x *= 1 + b; h.scale.z *= 1 + b; h.scale.y *= 1 - b;
   }
 
   /** 解析式兩段 IK */
@@ -260,34 +270,34 @@ export class Character {
     for (const o of this.hull.g.children) { o.matrix.copy((o.userData.s as THREE.Mesh).matrixWorld); o.matrixWorldNeedsUpdate = true; }
   }
 
-  private trailGhosts(dt: number, on: boolean): void {
-    if (on) {
+  private trailGhosts(dt: number, on: boolean, rush: number): void {
+    if (on || rush > 0) {
       this.ghostClock -= dt;
       if (this.ghostClock <= 0) {
-        this.ghostClock = 0.075;
+        this.ghostClock = on ? 0.075 : 0.11;
         let g = this.ghosts.find((q) => q.t <= 0);
         if (!g && this.ghosts.length < 4) {
           const m = new THREE.MeshBasicMaterial({ color: TEAM[this.team], transparent: true, depthWrite: false }), grp = new THREE.Group();
           for (const s of this.list) { const o = new THREE.Mesh(s.geometry, m); o.matrixAutoUpdate = false; o.frustumCulled = false; grp.add(o); }
-          this.root.parent!.add(grp); this.ghosts.push((g = { g: grp, m, t: 0 }));
+          this.root.parent!.add(grp); this.ghosts.push((g = { g: grp, m, t: 0, a: 0.36 }));
         }
-        if (g) { g.t = 0.32; g.g.visible = true; g.g.children.forEach((o, i) => { o.matrix.copy(this.list[i].matrixWorld); o.matrixWorldNeedsUpdate = true; }); }
+        if (g) { g.t = 0.32; g.a = on ? 0.36 : 0.2 * rush; g.g.visible = true; g.g.children.forEach((o, i) => { o.matrix.copy(this.list[i].matrixWorld); o.matrixWorldNeedsUpdate = true; }); }
       }
     }
-    for (const g of this.ghosts) if (g.t > 0) { g.t -= dt; g.m.opacity = Math.max(0, g.t / 0.32) * 0.36; if (g.t <= 0) g.g.visible = false; }
+    for (const g of this.ghosts) if (g.t > 0) { g.t -= dt; g.m.opacity = Math.max(0, g.t / 0.32) * g.a; if (g.t <= 0) g.g.visible = false; }
   }
 
   private drawTag(p: PV, camera: THREE.Camera, through: boolean): void {
-    const key = `${p.name}|${p.hp}|${p.connected}|${this.lives}`;
+    const key = `${p.name}|${p.hp}|${p.connected}|${this.lives}|${this.bare}|${this.cat}`;
     if (key !== this.tagKey) {
       this.tagKey = key; const g = this.ctx; g.clearRect(0, 0, 256, 72);
-      g.font = '600 32px "PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.shadowColor = 'rgba(20,10,4,.85)'; g.shadowBlur = 7; g.fillStyle = '#fff'; g.fillText(p.connected ? p.name : `${p.name} 斷線`, 128, 24); g.shadowBlur = 0;
+      g.font = '600 32px "PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.shadowColor = 'rgba(20,10,4,.85)'; g.shadowBlur = 7; g.fillStyle = this.cat ? '#ffc266' : '#fff'; g.fillText(p.connected ? p.name : `${p.name} 斷線`, 128, 24); g.shadowBlur = 0;
       if (this.lives >= 0) { for (let i = 0; i < BOMB.lives; i++) { g.beginPath(); g.arc(128 + (i - (BOMB.lives - 1) / 2) * 26, 56, 8, 0, 7); g.fillStyle = 'rgba(20,12,6,.6)'; g.fill(); if (i < this.lives) { g.beginPath(); g.arc(128 + (i - (BOMB.lives - 1) / 2) * 26, 56, 6.2, 0, 7); g.fillStyle = TEAM_CSS[this.team]; g.fill(); } } (this.tag.material.map as THREE.Texture).needsUpdate = true; }
-      else { g.fillStyle = 'rgba(20,12,6,.6)'; g.fillRect(48, 50, 160, 11); g.fillStyle = TEAM_CSS[this.team]; g.fillRect(49.5, 51.5, 157 * (p.hp / 100), 8); }
+      else if (!this.bare) { g.fillStyle = 'rgba(20,12,6,.6)'; g.fillRect(48, 50, 160, 11); g.fillStyle = TEAM_CSS[this.team]; g.fillRect(49.5, 51.5, 157 * (p.hp / 100), 8); }
       (this.tag.material.map as THREE.Texture).needsUpdate = true;
     }
     this.tag.material.depthTest = !through; this.tag.material.opacity = this.fade;
-    this.tag.position.set(p.x, this.gy + 1.98, p.z); const d = camera.position.distanceTo(this.tag.position), s = clamp(d * 0.105, 0.9, 4.2); this.tag.scale.set(s, s * 0.281, 1); this.tag.position.y += s * 0.06;
+    this.tag.position.set(p.x, this.gy + 1.98 + this.hoodT * 0.16, p.z); const d = camera.position.distanceTo(this.tag.position), s = clamp(d * 0.105, 0.9, 4.2); this.tag.scale.set(s, s * 0.281, 1); this.tag.position.y += s * 0.06;
   }
 }
 const t0 = V(), t1 = V(), t2 = V(), t3 = V(), t4 = V(), t5 = V(), V6 = V(), V7 = V(), k0 = V(), k1v = V(), k2v = V(), k3 = V(), qT = new THREE.Quaternion(), qS = new THREE.Quaternion(), e0 = new THREE.Euler();

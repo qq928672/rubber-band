@@ -1,5 +1,5 @@
-import { BAL, BOMB, BOT_NAMES, DT, MODE_INFO, DEFAULT_RULES, type Ammo, type Difficulty, type Mode, type Rules } from '../../../shared/config';
-import type { BombView } from '../../../shared/bomb';
+import { BAL, BOMB, CAT, BOT_NAMES, DT, MODE_INFO, DEFAULT_RULES, type Ammo, type Difficulty, type Mode, type Rules } from '../../../shared/config';
+import type { BombView, CatView } from '../../../shared/bomb';
 import { buildArena, type Arena } from '../../../shared/arena';
 import { bandRadius, launchBand, shotSpread, stepBand, sweepPlayer, type Band, type Hit } from '../../../shared/physics';
 import { Game, newBody, stepBody, type Body, type Cmd, type GameEvent, type Item, type Phase, type ResultRow } from '../../../shared/sim';
@@ -7,7 +7,7 @@ import { encodeInputs, qAxis, qPitch, qYaw, type SnapPlayer, type Snapshot } fro
 
 /** 畫面使用的玩家狀態(player view) */
 export interface PV extends SnapPlayer { name: string; bot: boolean }
-export interface Frame { tick: number; phase: Phase; time: number; countdown: number; players: PV[]; items: Item[]; /** 只有炸彈傳遞模式才有 */ bomb: BombView | null }
+export interface Frame { tick: number; phase: Phase; time: number; countdown: number; players: PV[]; items: Item[]; /** 只有炸彈傳遞模式才有 */ bomb: BombView | null; /** 只有貓咪感染模式才有 */ cat: CatView | null }
 export interface Look { mx: number; mz: number; yaw: number; pitch: number; btn: number }
 export interface VisBand extends Band { rx: number; ry: number; rz: number; kick: number; hidden: boolean; seq: number; behind: number; acc: number; confirmed: boolean; wait: number }
 export interface BandHooks { bounce?: (b: VisBand, h: Hit, dead: boolean) => void; spent?: (b: VisBand) => void; touch?: (b: VisBand, p: PV) => void; launch?: (b: VisBand) => void }
@@ -70,9 +70,9 @@ export interface Session {
   /** 自己的冷卻資訊(HUD 用) */
   readonly self: SelfState;
 }
-export interface SelfState { dodgeCd: number; charging: boolean; charge: number; fireCd: number; fast: number; slow: number; shield: number; ghost: number; ammo: Ammo; ammoN: number; stun: number; bomb: boolean }
-const newSelf = (): SelfState => ({ dodgeCd: 0, charging: false, charge: 0, fireCd: 0, fast: 0, slow: 0, shield: 0, ghost: 0, ammo: 0, ammoN: 0, stun: 0, bomb: false });
-function setSelf(s: SelfState, b: Body): void { s.dodgeCd = b.dodgeCd; s.charging = b.charging; s.charge = b.charge / BAL.maxChargeSeconds; s.fireCd = b.fireCd; s.fast = b.fast; s.slow = b.slow; s.shield = b.shield; s.ghost = b.ghost; s.ammo = b.ammo; s.ammoN = b.ammoN; s.stun = b.stun; s.bomb = b.bomb; }
+export interface SelfState { dodgeCd: number; charging: boolean; charge: number; fireCd: number; fast: number; slow: number; shield: number; ghost: number; ammo: Ammo; ammoN: number; stun: number; bomb: boolean; cat: boolean; boost: number }
+const newSelf = (): SelfState => ({ dodgeCd: 0, charging: false, charge: 0, fireCd: 0, fast: 0, slow: 0, shield: 0, ghost: 0, ammo: 0, ammoN: 0, stun: 0, bomb: false, cat: false, boost: 1 });
+function setSelf(s: SelfState, b: Body): void { s.dodgeCd = b.dodgeCd; s.charging = b.charging; s.charge = b.charge / BAL.maxChargeSeconds; s.fireCd = b.fireCd; s.fast = b.fast; s.slow = b.slow; s.shield = b.shield; s.ghost = b.ghost; s.ammo = b.ammo; s.ammoN = b.ammoN; s.stun = b.stun; s.bomb = b.bomb; s.cat = b.cat; s.boost = b.boost; }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -104,7 +104,7 @@ export class LocalSession implements Session {
       if (look && i === this.me && c.alive && !c.falling) { o.yaw = look.yaw; o.pitch = look.pitch; }
       return o;
     });
-    return { tick: g.tick, phase: g.phase, time: g.time, countdown: Math.max(0, g.countdown), players, items: g.items, bomb: g.bombView() };
+    return { tick: g.tick, phase: g.phase, time: g.time, countdown: Math.max(0, g.countdown), players, items: g.items, bomb: g.bombView(), cat: g.catView() };
   }
   update(dt: number, look: Look): GameEvent[] {
     const ev: GameEvent[] = [];
@@ -157,7 +157,7 @@ export class SnapBuffer {
       if (ex && p.alive) { o.x += p.vx * ex; o.z += p.vz * ex; }
       return o;
     });
-    return { tick: t, phase: a.phase, time: lerp(a.time, b.time, k), countdown: lerp(a.countdown, b.countdown, k), players, items: a.items, bomb: a.bomb };
+    return { tick: t, phase: a.phase, time: lerp(a.time, b.time, k), countdown: lerp(a.countdown, b.countdown, k), players, items: a.items, bomb: a.bomb, cat: a.cat };
   }
 }
 
@@ -198,7 +198,7 @@ export class NetSession implements Session {
     this.rules = rules;
     this.mode = mode; this.arena = buildArena(mode); this.names = names; this.bots = bots; this.me = me; this.link = link; this.extraDelay = extraDelay; this.bands = new BandTracker(this.arena);
     const players = this.arena.spawns.slice(0, names.length || MODE_INFO[mode].seats).map((s, id): PV => ({ id, name: names[id], bot: bots[id], alive: true, charging: false, dodging: false, inv: false, falling: false, connected: true, protect: false, x: s.x, y: 0, z: s.z, vx: 0, vz: 0, yaw: s.yaw, pitch: 0, charge: 0, hp: 100, score: 0, kos: 0, damage: 0, respawn: 0, shield: false, fast: false, slow: false, ghost: false, ammo: 0 }));
-    this.frame = { tick: 0, phase: 'countdown', time: 0, countdown: BAL.countdownSeconds, players, items: [], bomb: rules === 'bomb' ? { jam: null, holder: -1, left: -1, boom: false, lives: players.map(() => BOMB.lives), immune: players.map(() => false) } : null };
+    this.frame = { tick: 0, phase: 'countdown', time: 0, countdown: BAL.countdownSeconds, players, items: [], bomb: rules === 'bomb' ? { jam: null, holder: -1, left: -1, boom: false, lives: players.map(() => BOMB.lives), immune: players.map(() => false) } : null, cat: rules === 'cat' ? { cats: players.map(() => false), round: 1, rounds: CAT.rounds[mode], stage: 'gap', left: 0 } : null };
     if (me >= 0) Object.assign(this.body, { x: this.arena.spawns[me].x, z: this.arena.spawns[me].z, yaw: this.arena.spawns[me].yaw });
   }
 
@@ -232,7 +232,7 @@ export class NetSession implements Session {
       }
       if (e.e === 'slap' && e.v === this.me) continue; // 自己的拍擊已在本機先呈現
       // 與自己有關的事件立即呈現,其他人的等到插值時間再播
-      const mine = this.me >= 0 && ((e.e === 'hit' && (e.f === this.me || e.t === this.me)) || (e.e === 'ko' && (e.k === this.me || e.v === this.me)) || ('v' in e && e.v === this.me) || e.e === 'pass' || e.e === 'give' || e.e === 'boom' || e.e === 'defuse' || e.e === 'jam' || e.e === 'phase' || e.e === 'take' || e.e === 'drop' || e.e === 'block');
+      const mine = this.me >= 0 && ((e.e === 'hit' && (e.f === this.me || e.t === this.me)) || (e.e === 'ko' && (e.k === this.me || e.v === this.me)) || ('v' in e && e.v === this.me) || e.e === 'pass' || e.e === 'give' || e.e === 'boom' || e.e === 'defuse' || e.e === 'jam' || e.e === 'phase' || e.e === 'take' || e.e === 'round' || e.e === 'turn' || e.e === 'safe' || e.e === 'drop' || e.e === 'block');
       if ((e.e === 'hit' || e.e === 'block') && this.me >= 0) this.bands.remove(e.id);
       if (mine) this.urgent.push(e); else this.wait.push({ k, e });
     }
@@ -262,7 +262,7 @@ export class NetSession implements Session {
         this.pending.push(c); this.out.push(c);
         if (this.pending.length > 120) this.pending.shift();
         // 按下或放開按鍵那一刻立刻送出,不等湊滿兩筆
-        if (this.out.length >= 2 || c.btn !== this.lastBtn) { this.lastBtn = c.btn; this.link?.sendInput(encodeInputs(this.out.slice(-10), Number.isNaN(this.play) ? this.clock.delay : Math.max(0, this.clock.now(now) - this.play))); this.out.length = 0; }
+        if (this.out.length >= 2 || c.btn !== this.lastBtn) { this.lastBtn = c.btn; this.link?.sendInput(encodeInputs(this.out.slice(-10), Number.isNaN(this.play) ? this.clock.delay : Math.max(0, this.clock.now(now) - this.play), Number.isNaN(this.play) ? -1 : this.play)); this.out.length = 0; }
       }
       const k = Math.exp(-14 * dt); this.ex *= k; this.ey *= k; this.ez *= k;
       setSelf(this.self, this.body);
@@ -277,7 +277,7 @@ export class NetSession implements Session {
         }
         const l = this.last!;
         // 計分、時間用最新值,避免 HUD 延遲
-        if (this.me >= 0) { f.time = l.time; f.phase = l.phase; f.countdown = l.countdown; f.items = l.items; f.bomb = l.bomb; f.players.forEach((p, i) => { const q = l.players[i]; p.score = q.score; p.kos = q.kos; p.damage = q.damage; }); }
+        if (this.me >= 0) { f.time = l.time; f.phase = l.phase; f.countdown = l.countdown; f.items = l.items; f.bomb = l.bomb; f.cat = l.cat; f.players.forEach((p, i) => { const q = l.players[i]; p.score = q.score; p.kos = q.kos; p.damage = q.damage; }); }
         const p = f.players[this.me];
         if (p && this.hasBody) {
           const b = this.body, a = this.acc / DT, q = l.players[this.me];

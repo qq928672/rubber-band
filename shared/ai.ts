@@ -1,4 +1,4 @@
-import { BAL, BOTS, ITEMS, DT, TICK_RATE, type BotTuning, type Difficulty } from './config';
+import { HIST, BAL, BOTS, ITEMS, DT, TICK_RATE, type BotTuning, type Difficulty } from './config';
 import type { Arena } from './arena';
 import { bandSpeed, groundAt, launchBand, lineClear, pushOut, stepBand, sweepPlayer } from './physics';
 import type { Cmd, Game, Player } from './sim';
@@ -231,7 +231,7 @@ export class BotBrain {
   /** 用延遲過的位置,模擬人類反應時間 */
   private perceived(p: Player): P3 {
     const lag = Math.min(15, Math.round(this.t.reaction * TICK_RATE * 0.5));
-    const i = (this.g.tick - lag + 16 * 8) % 16;
+    const i = (this.g.tick - lag + HIST * 8) % HIST;
     return { x: p.hx[i], y: p.hy[i], z: p.hz[i] };
   }
 

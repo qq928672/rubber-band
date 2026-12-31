@@ -6,7 +6,9 @@ export const SNAPSHOT_EVERY = 2;
 
 export type Mode = 'solo' | 'duel' | 'ffa';
 /** survival = 不限時、最後存活者獲勝;timed = 120 秒計分、可重生;bomb = 炸彈傳遞 */
-export type Rules = 'survival' | 'timed' | 'bomb';
+export type Rules = 'survival' | 'timed' | 'bomb' | 'cat';
+/** 位置歷史長度(tick),延遲補償與 AI 反應延遲共用 */
+export const HIST = 32;
 export const DEFAULT_RULES: Rules = 'survival';
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -144,11 +146,20 @@ export const BOMB = {
   /** 傳出後多久不能再接到 */
   immuneSeconds: 1.5,
   /** 拍擊距離(兩人中心)、左右各幾弧度內算面向對方、可接受的高低差 */
-  passRange: 2.1, passAngle: 1.0, passHeight: 1.3,
+  passRange: 2.35, passAngle: 1.15, passHeight: 1.3,
+  /** 伺服器比畫面提示多容許的距離:提示亮起時按下去就該拍得到 */
+  passGrace: 0.15,
+  /** 延遲補償:最多倒回幾 tick、對方此刻位置最多可超出拍擊距離幾公尺(再遠一律不算) */
+  rewindTicks: 20, rewindSlack: 1.7,
   /** 拍擊動作冷卻,以及揮出後持續判定的時間 */
-  passCooldown: 0.45, passWindow: 0.15,
-  /** 持有者跑得稍快,否則空曠處永遠追不到人 */
-  holderSpeed: 1.12,
+  passCooldown: 0.4, passWindow: 0.2,
+  /**
+   * 危急加速:持有者的移動倍率。倒數公開前固定為 rushBase(不洩漏剩餘時間),
+   * 之後依剩餘秒數在節點間內插,最後一個節點就是上限;一般玩家為 1。
+   */
+  rushBase: 1.05, rush: [[5, 1.1], [3, 1.15], [1, 1.2]] as [left: number, scale: number][],
+  /** 倍率每秒最多改變多少:接到、傳出時都平滑變化 */
+  rushRate: 0.3,
   /** 開場與每輪之間的停頓 */
   firstDelay: 0.8, gapSeconds: 0.4,
   /** 爆炸後倒地暈眩(動畫)多久、被炸飛的水平與向上速度 */
@@ -157,6 +168,29 @@ export const BOMB = {
   offlineSeconds: 2,
   /** 特效強度(粒子數量與亮度倍率)與本模式音效音量 */
   fx: 1, volume: 1,
+};
+/** 危急加速的目標倍率;left < 0 = 倒數尚未公開 */
+export function rushScale(left: number): number {
+  const N = BOMB.rush; if (left < 0 || left > N[0][0]) return BOMB.rushBase;
+  for (let i = 1; i < N.length; i++) if (left > N[i][0]) return N[i][1] + ((N[i - 1][1] - N[i][1]) * (left - N[i][0])) / (N[i - 1][0] - N[i][0]);
+  return N[N.length - 1][1];
+}
+/** 貓咪感染的所有參數。拍擊的距離、角度與延遲補償沿用 BOMB */
+export const CAT = {
+  /** 每回合秒數、第一隻貓戴好頭套前大家先跑的秒數、回合之間的停頓 */
+  roundSeconds: { solo: 30, duel: 20, ffa: 30 } as Record<Mode, number>, hideSeconds: 3, gapSeconds: 3,
+  /** 回合數:每人輪流當第一隻貓 */
+  rounds: { solo: 4, duel: 4, ffa: 4 } as Record<Mode, number>,
+  /** 只有一隻貓時、有同伴之後的移動倍率 */
+  aloneScale: 1.04, packScale: 0.94,
+  /** 貓的拍擊冷卻:比炸彈長,拍空了對方就有機會跑開 */
+  slapCooldown: 0.9,
+  /** 貓的翻滾冷卻:翻滾就是撲上去,太頻繁會逃不掉 */
+  dodgeCooldown: 4,
+  /** 剛被感染:戴頭套動不了的秒數 */
+  turnSeconds: 1.1,
+  /** 撐過一回合、抓到一人的分數 */
+  safePoints: 2, catchPoints: 1,
 };
 /** 炸彈傳遞的隨機干擾事件 */
 export type JamKind = 'ink' | 'fog';
@@ -189,12 +223,12 @@ export const BOMB_BOTS: Record<Difficulty, BombBotTuning> = {
   normal: { reaction: 0.28, think: 0.24, turnSpeed: 5.5, chase: 0.65, blunder: 0.12, dodge: 0.5 },
   hard: { reaction: 0.2, think: 0.17, turnSpeed: 7, chase: 0.95, blunder: 0.05, dodge: 0.72 },
 };
-export const RULES_LABEL: Record<Rules, string> = { survival: '一般模式', timed: '一般模式', bomb: '炸彈傳遞' };
+export const RULES_LABEL: Record<Rules, string> = { survival: '一般模式', timed: '一般模式', bomb: '炸彈傳遞', cat: '貓咪感染' };
 /** 房間的玩法選擇:指定一種、每局隨機,或所有玩法輪流各玩一遍 */
-export type Pick = 'survival' | 'bomb' | 'random' | 'each';
-export const PLAYLIST: ('survival' | 'bomb')[] = ['survival', 'bomb'];
-export const PICK_LABEL: Record<Pick, string> = { survival: '一般', bomb: '炸彈', random: '隨機', each: '各玩一遍' };
-export const PICK_NOTE: Record<Pick, string> = { survival: '用彈弓互射,只有一條命,活到最後', bomb: '拍人把炸彈傳出去,爆炸時在誰手上就少一命', random: '每局開打時才揭曉玩法', each: '一般、炸彈各一局' };
+export type Pick = 'survival' | 'bomb' | 'cat' | 'random' | 'each';
+export const PLAYLIST: ('survival' | 'bomb' | 'cat')[] = ['survival', 'bomb', 'cat'];
+export const PICK_LABEL: Record<Pick, string> = { survival: '一般', bomb: '炸彈', cat: '貓咪', random: '隨機', each: '各玩一遍' };
+export const PICK_NOTE: Record<Pick, string> = { survival: '用彈弓互射,只有一條命,活到最後', bomb: '拍人把炸彈傳出去,爆炸時在誰手上就少一命', cat: '被貓拍到就戴上貓咪頭套,一起抓剩下的人', random: '每局開打時才揭曉玩法', each: '一般、炸彈、貓咪各一局' };
 export const PICKS = Object.keys(PICK_LABEL) as Pick[];
 /** 第 round 局(從 0 起)的玩法;隨機的回傳 null,開打時才決定 */
 export const nextRules = (p: Pick, round: number): Rules | null => (p === 'random' ? null : p === 'each' ? PLAYLIST[round % PLAYLIST.length] : p);

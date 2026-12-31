@@ -137,7 +137,7 @@ export class RoomCore {
       if (!c.joined || c.spectator || !this.game) return;
       const d = decodeInputs(data), p = this.game.players[c.slot];
       if (!d || !p || p.bot) return;
-      p.viewLag = Math.min(BAL.maxRewindTicks, d.viewLag);
+      p.viewLag = Math.min(BAL.maxRewindTicks, d.viewLag); p.view = d.view;
       for (const cmd of d.cmds) this.game.push(c.slot, cmd);
       return;
     }
@@ -300,7 +300,7 @@ export class RoomCore {
     }
     const test = this.testSeconds, rules = (this.played = drawRules(m.pick ?? 'survival', m.round ?? 0)); m.round = (m.round ?? 0) + 1;
     this.results = null;
-    this.game = rules === 'bomb' ? new Game(m.mode, seats, Math.random, 'bomb', test || undefined) : test ? new Game(m.mode, seats, Math.random, 'timed', test) : new Game(m.mode, seats);
+    this.game = rules === 'bomb' || rules === 'cat' ? new Game(m.mode, seats, Math.random, rules, test || undefined) : test ? new Game(m.mode, seats, Math.random, 'timed', test) : new Game(m.mode, seats);
     for (const s of m.seats) s.ready = false;
     void this.save();
     for (const c of this.conns.values()) if (c.joined && !c.spectator) this.send(c, { t: 'welcome', you: c.slot, token: m.seats.find((s) => s.slot === c.slot)?.token ?? '', room: this.state() });

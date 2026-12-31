@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOMB } from '../../../shared/config';
+import { BOMB, rushScale } from '../../../shared/config';
 import type { GameEvent } from '../../../shared/sim';
 import type { Frame } from '../net/session';
 import type { Character } from './character';
@@ -28,13 +28,16 @@ const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 interface Puff { s: THREE.Sprite; t: number; d: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; size: number; hot: boolean }
 
 /** 警示強度 0~1 與脈衝頻率:倒數越短越強、越快;未公開倒數時維持平穩,不透露剩餘時間 */
-export const heat = (left: number): { k: number; hz: number; alarm: boolean } => (left < 0 ? { k: 0.3, hz: 0.8, alarm: false } : { k: 0.5 + 0.5 * (1 - left / BOMB.revealSeconds), hz: 1.4 + (BOMB.revealSeconds - left) * 0.65, alarm: left <= BOMB.alarmSeconds });
+export const heat = (left: number): { k: number; hz: number; alarm: boolean } => (left < 0 ? { k: 0.3, hz: 0.8, alarm: false } : { k: 0.5 + 0.5 * (1 - left / BOMB.revealSeconds), hz: 1.5 + (BOMB.revealSeconds - left) * 0.75, alarm: left <= BOMB.alarmSeconds });
+
+/** 危急加速的強度 0~1,供氣流、殘影與速度線共用;平時只有一點點 */
+export const rushK = (left: number): number => { const N = BOMB.rush, top = N[N.length - 1][1]; return (rushScale(left) - 1) / (top - 1); };
 
 /** 炸彈傳遞的場景特效。全部由客戶端依狀態產生,不經網路逐格同步。 */
 export class BombFx {
   private icon: THREE.Sprite; private spark: THREE.Sprite; private num: THREE.Sprite; private nums: THREE.Texture[] = []; private ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; private wave: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private puffs: Puff[] = []; private stars: THREE.Sprite[] = []; private dizzy = -1; private dizzyT = 0;
-  private phase = 0; private emit = 0; private trail = 0; private pop = 0; private fly = 1; private from = -1; private last = -1; private fx: Fx; private R = new THREE.Vector3(); private U = new THREE.Vector3(); private P = new THREE.Vector3();
+  private phase = 0; private emit = 0; private trail = 0; private gust = 0; private pop = 0; private fly = 1; private from = -1; private last = -1; private fx: Fx; private R = new THREE.Vector3(); private U = new THREE.Vector3(); private P = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, fx: Fx, q: Quality) {
     this.fx = fx; const sp = (m: THREE.Texture, order: number, add = false) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: m, transparent: true, depthWrite: false, fog: false, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending })); s.renderOrder = order; s.visible = false; scene.add(s); return s; };
@@ -64,7 +67,7 @@ export class BombFx {
     const b = f.bomb, id = b?.holder ?? -1, h = id >= 0 ? f.players[id] : null, show = !!h && h.alive; this.R.set(1, 0, 0).applyQuaternion(cam.quaternion); this.U.set(0, 1, 0).applyQuaternion(cam.quaternion);
     if (id !== this.last) { if (this.last < 0 && id >= 0) { this.pop = 0; this.fly = 1; } this.last = id; }
     this.pop += dt; this.fly = Math.min(1, this.fly + dt / 0.26); const H = heat(b?.left ?? -1); this.phase = (this.phase + dt * H.hz) % 1; const beat = 0.5 + 0.5 * Math.cos(this.phase * 6.283);
-    for (const c of chars) { c.lives = b ? b.lives[c.team] ?? 0 : -1; c.glow = show && c.team === id ? (0.4 + 0.6 * H.k) * (0.55 + 0.45 * beat) : 0; }
+    for (const c of chars) { c.lives = b ? b.lives[c.team] ?? 0 : -1; c.rush = show && c.team === id && b!.left >= 0 ? rushK(b!.left) : 0; c.glow = show && c.team === id ? (0.4 + 0.6 * H.k) * (0.55 + 0.45 * beat) : 0; }
     const vis = show && id !== hideId; this.icon.visible = this.spark.visible = vis; this.ring.visible = this.wave.visible = vis;
     if (vis && h) {
       const y = chars[id].groundY, d0 = cam.position.distanceTo(this.P.set(h.x, y + 2.2, h.z)), tag = clamp(d0 * 0.105, 0.9, 4.2), s0 = clamp(d0 * 0.115, 0.7, 3.6), born = this.pop < 0.3 ? 1 - Math.pow(1 - this.pop / 0.3, 3) * Math.cos(this.pop * 16) : 1, s = s0 * born * (1 + 0.05 * Math.sin(time * 3.1) + (H.alarm ? 0.09 : 0.03 * H.k) * beat);
@@ -79,7 +82,7 @@ export class BombFx {
       const base = 1.75 + 0.18 * beat; this.ring.position.set(h.x, y + 0.045, h.z); this.ring.scale.setScalar(base); this.ring.material.opacity = (0.42 + 0.5 * H.k) * (0.62 + 0.38 * beat); this.wave.position.set(h.x, y + 0.04, h.z); this.wave.scale.setScalar(base * (1 + this.phase * 0.75)); this.wave.material.opacity = (0.3 + 0.35 * H.k) * (1 - this.phase) ** 1.5;
       // 引信火花與跑動時的煙,固定頻率、不隨幀率暴增
       this.emit += dt * (5 + 9 * H.k) * BOMB.fx; while (this.emit > 1) { this.emit--; const p = this.spark.position; this.fx.fuse(p.x, p.y, p.z); }
-      if (Math.hypot(h.vx, h.vz) > 2.5) { this.trail += dt * 7 * BOMB.fx; while (this.trail > 1) { this.trail--; this.fx.soot(h.x, y, h.z); } }
+      if (Math.hypot(h.vx, h.vz) > 2.5) { this.trail += dt * 7 * BOMB.fx; while (this.trail > 1) { this.trail--; this.fx.soot(h.x, y, h.z); } const rk = rushK(b!.left); this.gust += dt * (4 + 16 * rk) * BOMB.fx; while (this.gust > 1) { this.gust--; this.fx.wind(h.x, y, h.z, h.vx, h.vz, rk); } }
     } else this.num.visible = false;
 
     for (const p of this.puffs) if (p.t < p.d) {

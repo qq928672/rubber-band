@@ -6,6 +6,7 @@ import type { GameEvent } from '../../../shared/sim';
 import type { BandTracker, Frame, VisBand } from '../net/session';
 import { buildArenaView } from './arenaView';
 import { BombFx } from './bombFx';
+import { CatFx } from './catFx';
 import { BandMesh } from './bandMesh';
 import { Character } from './character';
 import { Fx } from './fx';
@@ -25,9 +26,9 @@ export class Stage {
   readonly camera = new THREE.PerspectiveCamera(74, 1, 0.08, 420); readonly hands = new FirstPersonHands();
   chars: Character[] = []; fx: Fx; quality: Quality; scale = 1; time = 0; sfx: Sfx | null = null;
   /** 由外部設定:聽者位置用相機;hideId 不顯示的角色;showHands 顯示第一人稱雙手 */
-  hideId = -1; tagThrough = false;
+  hideId = -1; tagThrough = false; /** 選單背景的示範對戰不顯示名牌,避免和文字疊在一起 */ tags = true;
   /** 轉播可看見隱形玩家 */
-  seeGhost = false; readonly items: ItemsView; readonly bomb: BombFx; readonly jam: JamFx; /** 目前操作的玩家;-1 為旁觀 */ me = -1;
+  seeGhost = false; readonly items: ItemsView; readonly bomb: BombFx; readonly jam: JamFx; readonly cat: CatFx; /** 目前操作的玩家;-1 為旁觀 */ me = -1;
   private world: THREE.Group | null = null; private arenaKey = ''; private bandViews = new Map<VisBand, BandView>(); private pool: BandView[] = []; private limps: Limp[] = []; private teamCol = TEAM.map((c) => new THREE.Color(c)); private bandCol = TEAM.map((c) => new THREE.Color(c).lerp(new THREE.Color(0xe0bd7c), 0.3)); private sun: THREE.DirectionalLight; private maxDpr: number;
   private w = 0; private h = 0;
 
@@ -46,7 +47,7 @@ export class Stage {
       // 手機:文具影子只烘一次,角色用柔邊圓影,省下每格重繪陰影
       if (quality === 'mid') this.renderer.shadowMap.autoUpdate = false;
     }
-    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.bomb = new BombFx(this.scene, this.fx, quality); this.jam = new JamFx(this.scene, this.fx, quality); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
+    this.fx = new Fx(this.scene); this.items = new ItemsView(this.scene, this.fx, quality); this.bomb = new BombFx(this.scene, this.fx, quality); this.jam = new JamFx(this.scene, this.fx, quality); this.cat = new CatFx(this.fx); this.items.onLand = (x, y, z) => this.sfx?.at('thud', x, y, z, 1.3);
     this.resize();
   }
 
@@ -86,7 +87,7 @@ export class Stage {
   }
 
   onEvent(e: GameEvent, f: Frame): void {
-    const d = new THREE.Vector3(); this.bomb.onEvent(e, f, this.chars, this.hideId);
+    const d = new THREE.Vector3(); this.bomb.onEvent(e, f, this.chars, this.hideId); this.cat.onEvent(e, f, this.chars, this.hideId);
     switch (e.e) {
       case 'shot': this.chars[e.o]?.onShot(); break;
       case 'hit': d.set(e.k[0], 0.4, e.k[1]).normalize(); this.chars[e.t]?.onHit(e.k[0], e.k[1], e.c); if (e.t !== this.hideId) this.fx.hit(e.p[0], e.p[1], e.p[2], d, 0.3 + e.c * 0.7, this.teamCol[e.f]); break;
@@ -101,12 +102,13 @@ export class Stage {
 
   render(dt: number, f: Frame, t: BandTracker, hand: (HandState & { id: number }) | null): void {
     this.time += dt; this.jam.update(dt, f, this.chars, this.camera, this.time, this.hideId, this.me); this.bomb.update(dt, f, this.chars, this.camera, this.time, this.hideId, this.tagThrough, (d) => this.jam.clear(d));
+    this.cat.update(dt, f, this.chars, this.hideId);
     if (f.bomb) for (const p of f.players) { const c = this.chars[p.id]; if (c) c.fade = this.jam.clear(Math.hypot(p.x - this.camera.position.x, p.y + 1 - this.camera.position.y, p.z - this.camera.position.z)); }
-    for (const p of f.players) this.chars[p.id]?.update(dt, p, this.time, this.camera, this.tagThrough, p.id === this.hideId, p.ghost && !this.seeGhost);
+    for (const p of f.players) this.chars[p.id]?.update(dt, p, this.time, this.camera, this.tagThrough, p.id === this.hideId, p.ghost && !this.seeGhost); if (!this.tags) for (const c of this.chars) c.tag.visible = false;
     this.items.update(dt, f, this.time, this.hideId);
     this.drawBands(dt, t); this.fx.update(dt, this.h * this.renderer.getPixelRatio());
     const r = this.renderer; r.clear(); r.render(this.scene, this.camera);
-    if (hand) { this.hands.setTeam(hand.id); this.hands.update(dt, hand, this.time, this.w / this.h); r.clearDepth(); r.render(this.hands.scene, this.hands.camera); }
+    if (hand) { this.hands.setTeam(hand.id); this.hands.setCat(!!f.cat?.cats[hand.id]); this.hands.update(dt, hand, this.time, this.w / this.h); r.clearDepth(); r.render(this.hands.scene, this.hands.camera); }
     this.jam.draw(r, this.w / this.h);
   }
 

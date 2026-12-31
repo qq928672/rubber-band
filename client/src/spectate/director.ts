@@ -42,15 +42,23 @@ export class Director {
 
   /** 炸彈傳遞:持有者與附近玩家的取景中心、爆炸後暫留的對象 */
   private focus = new THREE.Vector3(); private boomed = -1; private boomT = 0; private shakeT = 0; private spread = 6; private blocked = 0; private aim = 0.5;
+  /** 貓咪感染:跟著最接近得手的貓;鎖定後至少 2.5 秒才換,避免來回切換 */
+  private hunter = -1; private hunterT = 0;
+  private hunt(dt: number, f: Frame): number {
+    const c = f.cat!, P = f.players, gap = (i: number) => Math.min(99, ...P.filter((q) => q.alive && !c.cats[q.id]).map((q) => Math.hypot(q.x - P[i].x, q.z - P[i].z))); if (c.stage === 'gap') return (this.hunter = -1); this.hunterT -= dt;
+    const ok = this.hunter >= 0 && c.cats[this.hunter] && P[this.hunter].alive; if (ok && this.hunterT > 0) return this.hunter;
+    let best = -1, bd = ok ? gap(this.hunter) - 2.5 : Infinity; for (const p of P) if (p.alive && c.cats[p.id] && p.id !== this.hunter) { const d = gap(p.id); if (d < bd) { bd = d; best = p.id; } } if (best >= 0) { this.hunter = best; this.hunterT = 2.5; } return this.hunter;
+  }
+  /** 追逐取景:炸彈持有者或貓,以及附近的人 */
   private bombShot(dt: number, f: Frame): void {
-    const b = f.bomb!, P = f.players, start = this.shot.kind !== 'bomb', A = this.arena; if (start) this.set({ kind: 'bomb', a: b.holder, b: -1 });
-    this.boomT -= dt; const boom = b.holder < 0 && this.boomT > 0, id = boom ? this.boomed : b.holder, on = P.filter((p) => p.alive), h = id >= 0 ? P[id] : null; this.shot.a = id;
+    const holder = f.bomb ? f.bomb.holder : this.hunt(dt, f), tense = f.bomb ? f.bomb.left >= 0 : f.cat!.stage === 'hunt' && f.cat!.left <= 5, P = f.players, start = this.shot.kind !== 'bomb', A = this.arena; if (start) this.set({ kind: 'bomb', a: holder, b: -1 });
+    this.boomT -= dt; const boom = holder < 0 && this.boomT > 0, id = boom ? this.boomed : holder, on = P.filter((p) => p.alive), h = id >= 0 ? P[id] : null; this.shot.a = id;
     let x = 0, y = 0, z = 0, w = 0, far = 3; const add = (p: PV, k: number) => { x += p.x * k; y += Math.max(0, p.y) * k; z += p.z * k; w += k; };
     if (h) { add(h, 1.5); if (!boom) for (const p of on) if (p !== h) { const d = Math.hypot(p.x - h.x, p.z - h.z); if (d < 11) { add(p, 0.75 * (1 - d / 14)); far = Math.max(far, d); } } } else for (const p of on) add(p, 1);
     if (!w) return; L.set(x / w, y / w, z / w); if (!h) for (const p of on) far = Math.max(far, Math.min(16, Math.hypot(p.x - L.x, p.z - L.z)));
     // 傳遞後取景中心平滑滑向新持有者,不硬切
     if (start) { this.focus.copy(L); this.spread = far; } else { this.focus.lerp(L, 1 - Math.exp(-(boom ? 4 : 2.6) * dt)); this.spread += (far - this.spread) * (1 - Math.exp(-1.3 * dt)); }
-    const close = boom ? 0.66 : b.left >= 0 ? 0.8 : 1, r = (7.6 + this.spread * 0.8) * close, hy = (8 + this.spread * 0.7) * close, F = this.focus;
+    const close = boom ? 0.66 : tense ? 0.8 : 1, r = (7.6 + this.spread * 0.8) * close, hy = (8 + this.spread * 0.7) * close, F = this.focus;
     const see = (a: number) => {
       const cx = F.x + Math.sin(a) * r, cz = F.z + Math.cos(a) * r, cy = F.y + hy; let v = 0;
       if (h) { if (lineClear(A, cx, cy, cz, h.x, Math.max(0, h.y) + 1.4, h.z)) v += 5; for (const p of on) if (p !== h && Math.hypot(p.x - h.x, p.z - h.z) < 9 && lineClear(A, cx, cy, cz, p.x, p.y + 1.2, p.z)) v += 0.8; }
@@ -68,7 +76,7 @@ export class Director {
 
   onEvent(e: GameEvent, f: Frame): void {
     if (e.e === 'boom') { this.boomed = e.v; this.boomT = BOMB.boomSeconds + 0.2; this.shakeT = 0.45; }
-    if (f.bomb) return;
+    if (f.bomb || f.cat) return;
     const P = f.players, end = f.phase === 'bell' ? 1.35 : 1, add = (a: number, b: number, v: number) => { this.heat[a * 4 + b] += v * end; this.heat[b * 4 + a] += v * end; this.solo[a] += v * 0.7; };
     if (e.e === 'shot') { // 只有朝某人射擊才算交戰
       const o = P[e.o]; if (!o) return; let best = -1, ba = 0.35; for (const q of P) if (q.id !== e.o && q.alive) { const a = Math.abs(wrap(Math.atan2(-(q.x - o.x), -(q.z - o.z)) - Math.atan2(-e.v[0], -e.v[2]))); if (a < ba) { ba = a; best = q.id; } }
@@ -111,7 +119,7 @@ export class Director {
 
   update(dt: number, f: Frame): void {
     this.t += dt; this.held += dt; this.cut = false; const k = Math.exp(-dt / 2.6); for (let i = 0; i < 16; i++) this.heat[i] *= k; for (let i = 0; i < 4; i++) this.solo[i] *= k;
-    if (f.bomb && this.auto && f.phase !== 'over') { this.bombShot(dt, f); return; }
+    if ((f.bomb || f.cat) && this.auto && f.phase !== 'over') { this.bombShot(dt, f); return; }
     const s = this.shot, A = f.players[s.a], B = f.players[s.b];
     if (this.boost && (this.boost.t -= dt) < 0) this.boost = null;
     if (this.auto && f.phase !== 'over') {

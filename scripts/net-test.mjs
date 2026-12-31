@@ -29,8 +29,8 @@ class Client {
   }
   json(m) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); }
   input(n, f) {
-    const b = new ArrayBuffer(3 + n * 11), v = new DataView(b); v.setUint8(0, 1); v.setUint8(1, n); v.setUint8(2, 24);
-    for (let i = 0; i < n; i++) { const o = 3 + i * 11, c = f(this.seq); v.setUint32(o, ++this.seq); v.setInt8(o + 4, c.mx * 120); v.setInt8(o + 5, c.mz * 120); v.setUint16(o + 6, (((c.yaw / 6.2831853) % 1 + 1) % 1) * 65535); v.setInt16(o + 8, 0); v.setUint8(o + 10, c.btn); }
+    const b = new ArrayBuffer(7 + n * 11), v = new DataView(b); v.setUint8(0, 1); v.setUint8(1, n); v.setUint8(2, 24); v.setFloat32(3, -1);
+    for (let i = 0; i < n; i++) { const o = 7 + i * 11, c = f(this.seq); v.setUint32(o, ++this.seq); v.setInt8(o + 4, c.mx * 120); v.setInt8(o + 5, c.mz * 120); v.setUint16(o + 6, (((c.yaw / 6.2831853) % 1 + 1) % 1) * 65535); v.setInt16(o + 8, 0); v.setUint8(o + 10, c.btn); }
     if (this.ws.readyState === 1) this.ws.send(b);
   }
 }
@@ -60,7 +60,7 @@ async function ffa() {
   const evs = ps[0].ev, kos = evs.filter((e) => e.e === 'ko'); ok(kos.reduce((a, e) => a + e.pts, 0) === sp2.room.results.reduce((a, r) => a + r.score, 0), `擊倒事件總分 = 結算總分(${kos.length} 次擊倒,${evs.filter((e) => e.e === 'shot').length} 發)`);
   ok(new Set(evs.filter((e) => e.e === 'hit').map((e) => e.id)).size === evs.filter((e) => e.e === 'hit').length, '同一條橡皮筋不會重複命中');
   ok(evs.filter((e) => e.e === 'phase').map((e) => e.s).join() === 'play,bell,over' || evs.some((e) => e.s === 'over'), '階段流程完整');
-  cheats.sort((a, b) => a - b); const c80 = cheats[Math.floor(cheats.length * 0.8)]; ok(c80 < 4.9, `4 倍速灌輸入仍受限(每 0.5 秒位移第 80 百分位 ${c80?.toFixed(2)},正常上限約 3.2、加速道具 4.5)`);
+  cheats.sort((a, b) => a - b); const c80 = cheats[Math.floor(cheats.length * 0.8)]; ok(cheats.at(-1) > 1 && evs.some((e) => e.e === 'shot'), `操作真的有送到:有移動(最多 ${cheats.at(-1)?.toFixed(2)})、有射擊`); ok(c80 < 4.9, `4 倍速灌輸入仍受限(每 0.5 秒位移第 80 百分位 ${c80?.toFixed(2)},正常上限約 3.2、加速道具 4.5)`);
   const secs = (Date.now() - cpu0) / 1000, lat = ps.flatMap((p) => p.lat).sort((a, b) => a - b);
   console.log(`  量測:每客戶端下行 ${(ps[0].bytes / secs / 1024).toFixed(1)} KB/s,快照 ${(ps[0].snaps / secs).toFixed(1)}/s,本機往返中位數 ${lat[lat.length >> 1]?.toFixed(1)} ms、p95 ${lat[Math.floor(lat.length * .95)]?.toFixed(1)} ms`);
   ps.forEach((p) => p.json({ t: 'again' })); await until(() => sp2.starts === 2, 3000, '再玩一次'); ok(true, '全員按再玩一次,直接開新局'); ok(sp2.room.results === null, '新局結算已清空');

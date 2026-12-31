@@ -1,5 +1,5 @@
 /** 所有音效皆以 WebAudio 即時合成,不需下載素材。 */
-type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap' | 'tock' | 'alarm' | 'pass' | 'swish' | 'fuse' | 'boom' | 'splat' | 'fog' | 'foot';
+type Name = 'twang' | 'tok' | 'thud' | 'hit' | 'hurt' | 'ko' | 'dodge' | 'evade' | 'tick' | 'go' | 'full' | 'spawn' | 'ui' | 'fall' | 'point' | 'drop' | 'item' | 'bad' | 'block' | 'swap' | 'tock' | 'alarm' | 'pass' | 'swish' | 'fuse' | 'boom' | 'splat' | 'fog' | 'foot' | 'meow' | 'bell';
 
 export class Sfx {
   private ac: AudioContext | null = null; private master!: GainNode; private music!: GainNode; private noise!: AudioBuffer; private strings: AudioBuffer[] = [];
@@ -65,6 +65,9 @@ export class Sfx {
       case 'boom': tone('sine', 150, 28, 0.6, 1.2); hiss('lowpass', 3200, 90, 0.75, 1.2, 0.7); hiss('bandpass', 900, 240, 0.3, 0.7, 0.8, 0.03); tone('triangle', 240, 60, 0.25, 0.6); tone('sine', 1500, 500, 0.5, 0.14, 0.28); break;
       case 'splat': hiss('lowpass', 1500, 260, 0.16, 1.2, 1.4); tone('sine', 420, 90, 0.12, 0.7); hiss('bandpass', 700, 1900, 0.09, 0.6, 3, 0.03); [0.16, 0.25, 0.37, 0.56].forEach((d, i) => tone('sine', 520 + i * 90, 880 + i * 120, 0.045, 0.22 - i * 0.035, d)); break;
       case 'fog': hiss('lowpass', 260, 1100, 1.1, 0.75, 0.6); hiss('bandpass', 1900, 700, 1.4, 0.24, 0.7, 0.25); break;
+      // 喵:音高先揚後抑,疊一層帶鼻音的共鳴
+      case 'meow': tone('sawtooth', 430, 760, 0.13, 0.13); tone('triangle', 430, 780, 0.13, 0.6); tone('sawtooth', 770, 400, 0.3, 0.12, 0.12); tone('triangle', 790, 410, 0.32, 0.6, 0.12); tone('sine', 1560, 850, 0.24, 0.16, 0.12); hiss('bandpass', 1500, 2300, 0.12, 0.14, 4); break;
+      case 'bell': tone('sine', 2350, 2320, 0.12, 0.3); tone('sine', 3560, 3500, 0.08, 0.16); break;
       case 'foot': hiss('lowpass', 620, 220, 0.05, 0.55); tone('sine', 140, 84, 0.05, 0.4); break;
       case 'ui': tone('triangle', 700, 940, 0.05, 0.25); break;
     }

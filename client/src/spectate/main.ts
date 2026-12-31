@@ -30,7 +30,7 @@ let session: NetSession | null = null, demo: LocalSession | null = null, room: R
 const show = (...k: Node[]) => { screen.textContent = ''; screen.append(...k); screen.hidden = false; };
 const net = (t: string) => { const n = ui.querySelector('.c-net')!; n.textContent = t; n.classList.toggle('on', !!t); };
 
-function attract(): void { if (demo) return; demo = new LocalSession('', 'normal', true); stage.setArena(demo.arena, 4); stage.hook(demo.bands); stage.hideId = -1; stage.tagThrough = false; dir = new Director(demo.arena); }
+function attract(): void { if (demo) return; demo = new LocalSession('', 'normal', true); stage.setArena(demo.arena, 4); stage.hook(demo.bands); stage.hideId = -1; stage.tagThrough = false; stage.tags = false; dir = new Director(demo.arena); }
 /** 離開房間回到大螢幕首頁;只是停止轉播,不影響玩家對戰 */
 function leave(): void {
   room?.close(); room = null; state = null; session = null; replay = null; queue = []; live = false; resultAt = 0; sfx.stopMusic(); document.body.style.cursor = ''; history.replaceState(null, '', '/spectate'); entry();
@@ -38,8 +38,8 @@ function leave(): void {
 function entry(msg = ''): void {
   exit.hidden = false; exit.textContent = '回首頁';
   attract(); over.root.hidden = true; help.hidden = true; const i = h('input', { className: 'code', maxLength: 4, placeholder: 'ABCD', autocomplete: 'off', spellcheck: false, ariaLabel: '房間代碼', oninput: () => { i.value = i.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (i.value.length === 4) enter(i.value); } }) as HTMLInputElement;
-  const mk = (m: Mode) => h('button', { className: 'go', onclick: () => { sfx.unlock(); void createRoom(m).then(enter).catch(() => entry('連不上伺服器,請稍後再試。')); } }, `開${MODE_INFO[m].label}房間`);
-  show(h('section', { className: 'c-entry' }, h('div', { html: LOGO }), h('div', null, h('p', null, msg || '輸入房間代碼開始轉播'), i, h('p', null, '或由大螢幕開房,讓大家掃描加入'), h('div', { className: 'acts' }, mk('ffa'), mk('duel'))))); i.focus();
+  const mk = (m: Mode) => h('button', { className: 'go', ariaLabel: `開${MODE_INFO[m].label}房間`, onclick: () => { sfx.unlock(); void createRoom(m).then(enter).catch(() => entry('連不上伺服器,請稍後再試。')); } }, MODE_INFO[m].label);
+  show(h('section', { className: 'c-entry' }, h('div', { html: LOGO }), h('div', null, h('p', { className: msg ? 'warnmsg' : '' }, msg || '輸入房間代碼'), i, h('p', null, '或在這裡開房,大家掃描加入'), h('div', { className: 'acts' }, mk('ffa'), mk('duel'))))); i.focus();
 }
 function lobby(): void {
   const r = state!; live = false; replay = null; queue = []; attract(); over.root.hidden = true; help.hidden = true; const box = h('div', { className: 'c-qr' }), url = h('p', { className: 'url' }), n = MODE_INFO[r.mode].humans; void shareOrigin().then((o) => { const u = `${o}/play?room=${r.code}`; box.innerHTML = qrSvg(u); url.textContent = `${o.replace(/^https?:\/\//, '')}/play`; });
@@ -56,7 +56,7 @@ function enter(code: string): void {
     link: (l) => net(l === 'retry' ? '重新連線中' : ''), error: (_c, m) => { room = null; history.replaceState(null, '', '/spectate'); entry(m); },
   });
 }
-function begin(m: Mode, names: string[], bots: boolean[], rules: Rules): void { demo = null; replay = null; queue = []; session = new NetSession(m, names, bots, -1, null, 9, rules); live = true; rec.reset(); stage.setArena(session.arena, names.length, rules); stage.me = -1; stage.jam.cast = true; stage.hook(session.bands); stage.warm(); dir = new Director(session.arena); over.start(m, names, rules); over.root.hidden = hideUi; screen.hidden = true; if (hintLeft-- > 0) { keys(); help.hidden = hideUi; setTimeout(() => (help.hidden = true), 9000); } sfx.startMusic(); }
+function begin(m: Mode, names: string[], bots: boolean[], rules: Rules): void { demo = null; replay = null; queue = []; session = new NetSession(m, names, bots, -1, null, 9, rules); live = true; rec.reset(); stage.setArena(session.arena, names.length, rules); stage.me = -1; stage.tags = true; stage.jam.cast = true; stage.hook(session.bands); stage.warm(); dir = new Director(session.arena); over.start(m, names, rules); over.root.hidden = hideUi; screen.hidden = true; if (hintLeft-- > 0) { keys(); help.hidden = hideUi; setTimeout(() => (help.hidden = true), 9000); } sfx.startMusic(); }
 let hintLeft = 1;
 const upNext = (r: RoomState) => (r.pick === 'random' ? '下一局隨機,' : r.pick === 'each' ? `下一局 ${RULES_LABEL[r.next!]},` : '');
 /** 對戰結束:等畫面播到終點 → 精華回放 → 結算 */
@@ -85,7 +85,7 @@ function sound_(e: GameEvent, f: Frame): void {
 function draw(dt: number, simDt: number, f: Frame, bands: BandTracker, d: Director): void {
   const c = stage.camera, sh = d.shot, p = f.players[sh.a], fp = sh.kind === 'fpp' && p && p.alive && !p.falling; stage.hideId = fp ? sh.a : -1; c.up.set(0, 1, 0); c.position.copy(d.pos); c.lookAt(d.look); if (Math.abs(c.fov - d.fov) > 0.02) { c.fov = d.fov; c.updateProjectionMatrix(); }
   const yaw = Math.atan2(-(d.look.x - d.pos.x), -(d.look.z - d.pos.z)); sfx.listener(d.pos.x * 0.6 + d.look.x * 0.4, Math.min(d.pos.y, 6), d.pos.z * 0.6 + d.look.z * 0.4, yaw); void dt;
-  stage.render(simDt, f, bands, fp ? { id: sh.a, alive: p.alive, charging: p.charging, charge: p.charge, speed: Math.hypot(p.vx, p.vz), dodging: p.dodging, yaw: p.yaw, pitch: p.pitch, bell: f.phase === 'bell', ammo: p.ammo, bomb: f.bomb ? (f.bomb.holder === sh.a ? 'hold' : 'free') : undefined } : null);
+  stage.render(simDt, f, bands, fp ? { id: sh.a, alive: p.alive, charging: p.charging, charge: p.charge, speed: Math.hypot(p.vx, p.vz), dodging: p.dodging, yaw: p.yaw, pitch: p.pitch, bell: f.phase === 'bell', ammo: p.ammo, bomb: f.bomb ? (f.bomb.holder === sh.a ? 'hold' : 'free') : f.cat ? (f.cat.cats[sh.a] ? 'hold' : 'free') : undefined } : null);
 }
 let last = performance.now(), fN = 0, fT = 0, fps = 60, slow = 0, cutsSeen = 0; const times: number[] = [], shots: { t: number; kind: string; a: number; b: number }[] = [];
 function loop(now: number): void {
@@ -99,6 +99,7 @@ function loop(now: number): void {
     dir.update(dt, replay.frame); draw(dt, r.dt, replay.frame, replay.bands, dir); over.update(dt, replay.frame, k, replay.clip.killer, replay.clip.victim, true, `精彩回放 ${replay.clip.label}`); if (replay.done) { replay = null; if (!queue.length) { over.flash(); results(); } resultAt = now; } return;
   }
   for (const e of session.update(dt, { mx: 0, mz: 0, yaw: 0, pitch: 0, btn: 0 })) { stage.onEvent(e, session.frame); dir.onEvent(e, session.frame); over.onEvent(e); sound_(e, session.frame); boom.onEvent(e, session.frame, -1); }
+  if (session.frame.cat && live) boom.update(dt, session.frame, -1);
   if (session.frame.bomb && live) { boom.update(dt, session.frame, -1); const hp = session.frame.players[session.frame.bomb.holder]; if (hp) { seen.set(hp.x, hp.y + 2.4, hp.z).project(stage.camera); over.inView(seen.z < 1 && Math.abs(seen.x) < 0.95 && seen.y < 0.88 && seen.y > -0.9); } }
   dir.update(dt, session.frame); if (dir.cuts !== cutsSeen) { cutsSeen = dir.cuts; over.flash(); shots.push({ t: session.frame.tick / 60, ...dir.shot }); }
   draw(dt, dt, session.frame, session.bands, dir); if (live || !queue.length || now < resultAt) over.update(dt, session.frame, dir.shot.kind, dir.shot.a, dir.shot.b, dir.auto, null);
